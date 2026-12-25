@@ -184,10 +184,9 @@ jobs:
 
       - name: End-to-end verification against real Telegram storage
         run: |
-          set -e
-          B=http://localhost:8000
-          python3 - <<'PY'
-          import hashlib, json, os, urllib.request
+          set +e
+          python3 - <<'PY' > e2e.log 2>&1
+          import hashlib, json, os, secrets, traceback, urllib.request
 
           B = "http://localhost:8000"
 
@@ -203,59 +202,69 @@ jobs:
               if token:
                   hdrs["Authorization"] = f"Bearer {token}"
               r = urllib.request.Request(B + path, data=data, method=method, headers=hdrs)
-              with urllib.request.urlopen(r, timeout=300) as resp:
-                  payload = resp.read()
-              return payload
+              with urllib.request.urlopen(r, timeout=600) as resp:
+                  return resp.read()
 
-          # 1) health with real telegram backend
-          health = json.loads(req("/api/health"))
-          assert health["storage"]["mode"] == "telegram", health
-          assert health["storage"]["connected"] is True, health
-          print("✓ health:", health["storage"]["channel"])
+          try:
+              # 1) health with the real telegram backend
+              health = json.loads(req("/api/health"))
+              assert health["storage"]["mode"] == "telegram", health
+              assert health["storage"]["connected"] is True, health
+              print("OK health:", health["storage"]["channel"])
 
-          # 2) register a verification user (unique per run)
-          import secrets
-          email = f"ci-verify-{secrets.token_hex(4)}@verify.local"
-          reg = json.loads(req("/api/auth/register", "POST", {"email": email, "password": "Verify12345"}))
-          tok = reg["token"]
-          print("✓ registered user, admin =", reg["user"]["is_admin"])
+              # 2) register a verification user (unique per run)
+              email = f"ci-verify-{secrets.token_hex(4)}@verify.local"
+              reg = json.loads(req("/api/auth/register", "POST", {"email": email, "password": "Verify12345"}))
+              tok = reg["token"]
+              print("OK registered user, admin =", reg["user"]["is_admin"])
 
-          # 3) upload a multi-part payload (forces chunked storage)
-          payload = os.urandom(3 * 1024 * 1024 + 999)  # ~3 MiB → several chunks
-          digest = hashlib.sha256(payload).hexdigest()
-          size = len(payload)
-          up = json.loads(req(f"/api/files/upload?name=ci-verify.bin&size={size}&sha256={digest}",
-                              "POST", token=tok, raw=payload))
-          assert up["status"] == "ready", up
-          fid = up["id"]
-          print(f"✓ uploaded {size} bytes in {up['parts']} chunk(s)")
+              # 3) upload a payload big enough to exercise the chunked writer
+              payload = os.urandom(3 * 1024 * 1024 + 999)
+              digest = hashlib.sha256(payload).hexdigest()
+              size = len(payload)
+              up = json.loads(req(f"/api/files/upload?name=ci-verify.bin&size={size}&sha256={digest}",
+                                  "POST", token=tok, raw=payload))
+              assert up["status"] == "ready", up
+              fid = up["id"]
+              print(f"OK uploaded {size} bytes in {up['parts']} chunk(s)")
 
-          # 4) download & verify byte-for-byte integrity
-          back = req(f"/api/files/{fid}/download", token=tok)
-          assert hashlib.sha256(back).hexdigest() == digest, "round-trip mismatch!"
-          print("✓ download round-trip: sha256 exact match")
+              # 4) download & verify byte-for-byte integrity
+              back = req(f"/api/files/{fid}/download", token=tok)
+              assert hashlib.sha256(back).hexdigest() == digest, "round-trip mismatch!"
+              print("OK download round-trip: sha256 exact match")
 
-          # 5) range request (206)
-          r = urllib.request.Request(B + f"/api/files/{fid}/download", headers={
-              "Authorization": f"Bearer {tok}", "Range": "bytes=0-1023"})
-          with urllib.request.urlopen(r) as resp:
-              assert resp.status == 206
-              assert resp.read() == payload[:1024]
-          print("✓ range request (video seek/resume support)")
+              # 5) range request (206)
+              r = urllib.request.Request(B + f"/api/files/{fid}/download", headers={
+                  "Authorization": f"Bearer {tok}", "Range": "bytes=0-1023"})
+              with urllib.request.urlopen(r) as resp:
+                  assert resp.status == 206, resp.status
+                  assert resp.read() == payload[:1024]
+              print("OK range request (video seek / resume support)")
 
-          # 6) public share link
-          share = json.loads(req("/api/shares", "POST", {"file_id": fid, "expires_days": 1}, token=tok))
-          meta = json.loads(req(f"/api/public/shares/{share['token']}"))
-          assert meta["name"] == "ci-verify.bin"
-          print("✓ public share link works")
+              # 6) public share link
+              share = json.loads(req("/api/shares", "POST", {"file_id": fid, "expires_days": 1}, token=tok))
+              meta = json.loads(req(f"/api/public/shares/{share['token']}"))
+              assert meta["name"] == "ci-verify.bin", meta
+              print("OK public share link works")
 
-          # 7) cleanup: delete the verification file from the channel
-          req(f"/api/files/{fid}", "DELETE", token=tok)
-          usage = json.loads(req("/api/auth/me/usage", token=tok))
-          assert usage["used_bytes"] == 0, usage
-          print("✓ cleanup complete — channel left tidy")
-          print("ALL VERIFICATIONS PASSED")
+              # 7) cleanup: delete the verification file from the channel
+              req(f"/api/files/{fid}", "DELETE", token=tok)
+              usage = json.loads(req("/api/auth/me/usage", token=tok))
+              assert usage["used_bytes"] == 0, usage
+              print("OK cleanup complete - channel left tidy")
+              print("ALL VERIFICATIONS PASSED")
+          except Exception:
+              traceback.print_exc()
+              raise
           PY
+          RC=$?
+          cat e2e.log
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=E2E verification failed::$(tail -12 e2e.log | tr '\n' '|' | head -c 1500)"
+            echo "::error title=Container logs::$(docker logs skyvault-verify 2>&1 | tail -30 | tr '\n' '|' | head -c 1800)"
+            exit 1
+          fi
+          echo "::error title=E2E passed::$(tail -3 e2e.log | tr '\n' '|' | head -c 600)"
 
       - name: Stop verification container
         if: always()
