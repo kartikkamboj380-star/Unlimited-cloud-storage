@@ -78,15 +78,37 @@ jobs:
 
       - name: Wait for healthy startup
         run: |
+          mkdir -p diagnostics
           for i in $(seq 1 60); do
-            BODY=$(curl -s http://localhost:8000/api/health || true)
-            echo "$BODY" | grep -q '"status":"ok"' && echo "healthy" && exit 0
-            echo "$BODY"
+            BODY=$(curl -s --max-time 10 http://localhost:8000/api/health || true)
+            echo "$BODY" | tee -a diagnostics/health.json
+            if echo "$BODY" | grep -q '"status":"ok"'; then
+              echo "healthy"
+              exit 0
+            fi
             sleep 3
           done
-          echo "::error::Container did not become healthy — storage backend may be misconfigured"
-          docker logs skyvault-verify | tail -30
+          {
+            echo "### docker ps -a"
+            docker ps -a --filter name=skyvault-verify || true
+            echo "### container inspect (exit code / state)"
+            docker inspect skyvault-verify --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' || true
+            echo "### docker logs"
+            docker logs skyvault-verify 2>&1 | tail -80 || true
+            echo "### last health payload"
+            tail -3 diagnostics/health.json || true
+          } > diagnostics/container.log 2>&1
+          echo "::error title=Deployment unhealthy::$(tail -1 diagnostics/health.json | head -c 900)"
+          echo "::error title=Container logs::$(tail -25 diagnostics/container.log | head -c 1800)"
           exit 1
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-diagnostics
+          path: diagnostics/
+          retention-days: 7
 
       - name: End-to-end verification against real Telegram storage
         run: |
