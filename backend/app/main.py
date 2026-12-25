@@ -62,6 +62,32 @@ def _rm(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+async def _storage_supervisor(app: FastAPI) -> None:
+    """Keep the storage backend connected.
+
+    Telegram connections can drop (network blips, DC migration, a bot session
+    revoked upstream). Instead of leaving the instance permanently degraded we
+    retry the connection in the background until it succeeds.
+    """
+    while True:
+        try:
+            await asyncio.sleep(20)
+            health = await app.state.storage.health()
+            if health.get("connected"):
+                if app.state.storage_error:
+                    app.state.storage_error = None
+                    log.info("Storage backend recovered")
+                continue
+            await app.state.storage.start()
+            app.state.storage_error = None
+            log.info("Storage backend reconnected successfully")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            app.state.storage_error = str(exc)
+            log.warning("Storage reconnect attempt failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db(app.state.engine)
@@ -76,14 +102,17 @@ async def lifespan(app: FastAPI):
         app.state.storage_error = str(exc)
         log.error("Storage backend failed to start: %s", exc)
     maint = asyncio.create_task(_maintenance_loop(app))
+    supervisor = asyncio.create_task(_storage_supervisor(app))
     try:
         yield
     finally:
         maint.cancel()
-        try:
-            await maint
-        except asyncio.CancelledError:
-            pass
+        supervisor.cancel()
+        for task in (maint, supervisor):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         await app.state.storage.stop()
         await app.state.engine.dispose()
 

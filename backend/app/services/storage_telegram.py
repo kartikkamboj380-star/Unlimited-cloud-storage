@@ -150,6 +150,8 @@ class TelegramStorage(StorageBackend):
             )
         if not s.channel_id:
             raise StorageError("TELEGRAM_CHANNEL_ID missing or invalid")
+        if self._started and self._authorized and self._entity is not None:
+            return
         client = TelegramClient(
             StringSession(s.telegram_session.strip()),
             s.telegram_api_id,
@@ -167,6 +169,7 @@ class TelegramStorage(StorageBackend):
         if not self._authorized:
             raise StorageError("Telegram session is not authorized (expired or invalid session string)")
         self._entity = await self._resolve_channel()
+        self._started = True
         log.info("Telegram storage ready: channel %s (%s)", s.channel_id, self._channel_title)
 
     async def _resolve_channel(self) -> Any:
@@ -209,17 +212,22 @@ class TelegramStorage(StorageBackend):
         for pool in self._pools.values():
             await pool.stop()
         self._pools.clear()
+        self._started = False
+        self._authorized = False
+        self._entity = None
         if self._client:
             try:
                 await self._client.disconnect()
             except Exception:  # noqa: BLE001
                 pass
+            self._client = None
 
     async def health(self) -> dict:
         return {
             "mode": self.mode,
             "connected": bool(self._authorized and self._entity is not None),
             "channel": self._channel_title or str(self._settings.channel_id),
+            "detail": "" if (self._authorized and self._entity is not None) else "not connected",
         }
 
     # ------------------------------------------------------------------ pools
