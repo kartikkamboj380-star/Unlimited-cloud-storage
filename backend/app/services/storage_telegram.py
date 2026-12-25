@@ -23,11 +23,11 @@ from typing import Any
 from telethon import TelegramClient, functions, types, utils
 from telethon.errors import FileMigrateError, FileReferenceExpiredError, FloodWaitError
 from telethon.network import MTProtoSender
-from telethon.sessions import StringSession
 from telethon.tl.alltlobjects import LAYER
 
 from ..config import Settings
 from .storage_base import PartHandle, StorageBackend, StorageError
+from .telegram_session import build_session
 
 log = logging.getLogger("skyvault.telegram")
 
@@ -154,7 +154,7 @@ class TelegramStorage(StorageBackend):
         if self._started and self._authorized and self._entity is not None:
             return
         client = TelegramClient(
-            StringSession(s.telegram_session.strip()),
+            build_session(s.telegram_session),
             s.telegram_api_id,
             s.telegram_api_hash,
             connection_retries=5,
