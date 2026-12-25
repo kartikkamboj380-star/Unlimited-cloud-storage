@@ -1,0 +1,10 @@
+{
+    email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+    reverse_proxy skyvault:8000
+    request_body {
+        max_size 25GB
+    }
+}

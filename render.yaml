@@ -1,0 +1,28 @@
+# One-click deploy on Render (free tier works for small usage).
+# Create a "Blueprint" from this repo in the Render dashboard, then set the
+# four TELEGRAM_* environment variables in the Render UI.
+services:
+  - type: web
+    name: skyvault
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: TELEGRAM_API_ID
+        sync: false
+      - key: TELEGRAM_API_HASH
+        sync: false
+      - key: TELEGRAM_SESSION
+        sync: false
+      - key: TELEGRAM_CHANNEL_ID
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: REGISTRATION_ENABLED
+        value: "true"
+      - key: SERVE_FRONTEND
+        value: "1"
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 1

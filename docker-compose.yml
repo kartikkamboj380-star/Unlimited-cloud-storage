@@ -1,0 +1,41 @@
+# SkyVault — one container (API + SPA). Put it behind Caddy/Traefik for automatic HTTPS.
+services:
+  skyvault:
+    image: ghcr.io/kartikkamboj380-star/unlimited-cloud-storage:latest
+    build: .
+    container_name: skyvault
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Telegram storage (required in production)
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
+      TELEGRAM_SESSION: ${TELEGRAM_SESSION}
+      TELEGRAM_CHANNEL_ID: ${TELEGRAM_CHANNEL_ID}
+      # Security
+      JWT_SECRET: ${JWT_SECRET:-}
+      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
+      # Tuning (optional)
+      PART_SIZE_MB: ${PART_SIZE_MB:-512}
+      MAX_FILE_SIZE_GB: ${MAX_FILE_SIZE_GB:-20}
+      TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-30}
+      SERVE_FRONTEND: "1"
+    volumes:
+      - skyvault-data:/data
+
+  # Optional: automatic HTTPS reverse proxy. Uncomment and set your domain.
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   ports: ["80:80", "443:443"]
+  #   environment:
+  #     DOMAIN: ${DOMAIN:-localhost}
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy-data:/data
+  #   depends_on: [skyvault]
+
+volumes:
+  skyvault-data:
+  # caddy-data:

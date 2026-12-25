@@ -1,0 +1,199 @@
+name: Build, Deploy & Verify
+
+# Production pipeline:
+# 1. Build & publish the Docker image to GHCR (ghcr.io/<owner>/<repo>)
+# 2. Pull the published image and run a REAL end-to-end verification with the
+#    actual Telegram credentials (upload -> download -> verify -> cleanup)
+# 3. Optional SSH deploy to your own server when SSH_HOST/SSH_USER/SSH_KEY
+#    secrets are configured.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  publish-image:
+    name: Publish image to GHCR
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  verify-deployment:
+    name: Verify deployment (real Telegram E2E)
+    runs-on: ubuntu-latest
+    needs: publish-image
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start container with production secrets
+        run: |
+          docker run -d --name skyvault-verify -p 8000:8000 \
+            -e TELEGRAM_API_ID="${{ secrets.TELEGRAM_API_ID }}" \
+            -e TELEGRAM_API_HASH="${{ secrets.TELEGRAM_API_HASH }}" \
+            -e TELEGRAM_SESSION="${{ secrets.TELEGRAM_SESSION }}" \
+            -e TELEGRAM_CHANNEL_ID="${{ secrets.TELEGRAM_CHANNEL_ID }}" \
+            -e JWT_SECRET=$(openssl rand -hex 32) \
+            -e SERVE_FRONTEND=1 \
+            "${{ needs.publish-image.outputs.image }}"
+
+      - name: Wait for healthy startup
+        run: |
+          for i in $(seq 1 60); do
+            BODY=$(curl -s http://localhost:8000/api/health || true)
+            echo "$BODY" | grep -q '"status":"ok"' && echo "healthy" && exit 0
+            echo "$BODY"
+            sleep 3
+          done
+          echo "::error::Container did not become healthy — storage backend may be misconfigured"
+          docker logs skyvault-verify | tail -30
+          exit 1
+
+      - name: End-to-end verification against real Telegram storage
+        run: |
+          set -e
+          B=http://localhost:8000
+          python3 - <<'PY'
+          import hashlib, json, os, urllib.request
+
+          B = "http://localhost:8000"
+
+          def req(path, method="GET", body=None, token=None, raw=None, headers=None):
+              hdrs = dict(headers or {})
+              data = None
+              if raw is not None:
+                  data = raw
+                  hdrs.setdefault("Content-Type", "application/octet-stream")
+              elif body is not None:
+                  data = json.dumps(body).encode()
+                  hdrs.setdefault("Content-Type", "application/json")
+              if token:
+                  hdrs["Authorization"] = f"Bearer {token}"
+              r = urllib.request.Request(B + path, data=data, method=method, headers=hdrs)
+              with urllib.request.urlopen(r, timeout=300) as resp:
+                  payload = resp.read()
+              return payload
+
+          # 1) health with real telegram backend
+          health = json.loads(req("/api/health"))
+          assert health["storage"]["mode"] == "telegram", health
+          assert health["storage"]["connected"] is True, health
+          print("✓ health:", health["storage"]["channel"])
+
+          # 2) register a verification user (unique per run)
+          import secrets
+          email = f"ci-verify-{secrets.token_hex(4)}@verify.local"
+          reg = json.loads(req("/api/auth/register", "POST", {"email": email, "password": "Verify12345"}))
+          tok = reg["token"]
+          print("✓ registered user, admin =", reg["user"]["is_admin"])
+
+          # 3) upload a multi-part payload (forces chunked storage)
+          payload = os.urandom(3 * 1024 * 1024 + 999)  # ~3 MiB → several chunks
+          digest = hashlib.sha256(payload).hexdigest()
+          size = len(payload)
+          up = json.loads(req(f"/api/files/upload?name=ci-verify.bin&size={size}&sha256={digest}",
+                              "POST", token=tok, raw=payload))
+          assert up["status"] == "ready", up
+          fid = up["id"]
+          print(f"✓ uploaded {size} bytes in {up['parts']} chunk(s)")
+
+          # 4) download & verify byte-for-byte integrity
+          back = req(f"/api/files/{fid}/download", token=tok)
+          assert hashlib.sha256(back).hexdigest() == digest, "round-trip mismatch!"
+          print("✓ download round-trip: sha256 exact match")
+
+          # 5) range request (206)
+          r = urllib.request.Request(B + f"/api/files/{fid}/download", headers={
+              "Authorization": f"Bearer {tok}", "Range": "bytes=0-1023"})
+          with urllib.request.urlopen(r) as resp:
+              assert resp.status == 206
+              assert resp.read() == payload[:1024]
+          print("✓ range request (video seek/resume support)")
+
+          # 6) public share link
+          share = json.loads(req("/api/shares", "POST", {"file_id": fid, "expires_days": 1}, token=tok))
+          meta = json.loads(req(f"/api/public/shares/{share['token']}"))
+          assert meta["name"] == "ci-verify.bin"
+          print("✓ public share link works")
+
+          # 7) cleanup: delete the verification file from the channel
+          req(f"/api/files/{fid}", "DELETE", token=tok)
+          usage = json.loads(req("/api/auth/me/usage", token=tok))
+          assert usage["used_bytes"] == 0, usage
+          print("✓ cleanup complete — channel left tidy")
+          print("ALL VERIFICATIONS PASSED")
+          PY
+
+      - name: Stop verification container
+        if: always()
+        run: docker rm -f skyvault-verify || true
+
+  deploy-ssh:
+    name: Deploy to server (optional)
+    runs-on: ubuntu-latest
+    needs: [publish-image, verify-deployment]
+    if: ${{ needs.publish-image.outputs.image != '' }}
+    steps:
+      - name: Check for SSH deploy configuration
+        id: check
+        run: |
+          if [ -n "${{ secrets.SSH_HOST }}" ] && [ -n "${{ secrets.SSH_USER }}" ] && [ -n "${{ secrets.SSH_KEY }}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SSH_HOST/SSH_USER/SSH_KEY secrets not set — skipping server deploy (image is on GHCR)"
+          fi
+      - name: Deploy over SSH
+        if: steps.check.outputs.enabled == 'true'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          script: |
+            mkdir -p ~/skyvault && cd ~/skyvault
+            echo "${{ secrets.REGISTRY_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin || true
+            docker pull ${{ needs.publish-image.outputs.image }}
+            docker compose up -d --force-recreate 2>/dev/null || (docker rm -f skyvault || true; docker run -d --name skyvault -p 8000:8000 \
+              --env-file .env ${{ needs.publish-image.outputs.image }})
+            docker image prune -f
