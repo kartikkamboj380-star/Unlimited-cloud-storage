@@ -1,0 +1,18 @@
+[project]
+name = "skyvault-backend"
+version = "1.0.0"
+description = "SkyVault - multi-user unlimited cloud storage backed by a private Telegram channel"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["B008", "UP007", "E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

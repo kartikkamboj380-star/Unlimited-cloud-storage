@@ -1,0 +1,12 @@
+# SkyVault backend requirements (pinned for reproducible builds)
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32,<1
+telethon>=1.46,<2
+cryptg>=0.4
+sqlalchemy>=2.0.36,<2.1
+aiosqlite>=0.20,<1
+pydantic[email]>=2.9,<3
+pydantic-settings>=2.6,<3
+argon2-cffi>=23.1,<24
+PyJWT>=2.9,<3
+Pillow>=10.4,<12

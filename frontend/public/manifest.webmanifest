@@ -1,0 +1,13 @@
+{
+  "name": "SkyVault",
+  "short_name": "SkyVault",
+  "description": "Unlimited private cloud storage",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#4a50e2",
+  "icons": [
+    { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
