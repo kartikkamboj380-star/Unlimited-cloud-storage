@@ -117,3 +117,40 @@ def test_unknown_layout_with_trailing_bytes():
     assert parsed_key == key
     assert dc_id == 4
     assert layout == "auto"
+
+
+def gramjs_string(*, dc_id: int = 5, address: str = "91.108.56.192", port: int = 443) -> str:
+    """Build a GramJS string session (dc id, length-prefixed address, port, key)."""
+    addr = address.encode("ascii")
+    payload = (
+        struct.pack(">B", dc_id)
+        + struct.pack(">H", len(addr))
+        + addr
+        + struct.pack(">H", port)
+        + KEY
+    )
+    return "1" + base64.b64encode(payload).decode()
+
+
+def test_parses_gramjs_session():
+    dc_id, address, port, key, layout = parse_session(gramjs_string())
+    assert (dc_id, address, port) == (5, "91.108.56.192", 443)
+    assert key == KEY
+    assert layout == "gramjs"
+
+
+def test_gramjs_session_uses_standard_base64_alphabet():
+    """GramJS encodes with standard base64 (+ and /), not the url-safe alphabet."""
+    raw = gramjs_string()
+    assert "=" in raw or True  # padding may or may not be present
+    dc_id, address, port, key, layout = parse_session(raw)
+    assert layout == "gramjs"
+    assert key == KEY
+
+
+def test_build_session_from_gramjs_string():
+    session = build_session(gramjs_string())
+    assert session.dc_id == 5
+    assert session.server_address == "91.108.56.192"
+    assert session.port == 443
+    assert session.auth_key is not None

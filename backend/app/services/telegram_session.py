@@ -35,6 +35,45 @@ _LAYOUTS: tuple[tuple[str, str, int], ...] = (
     ("telethon-ipv6", ">B16sH256s", 275),
 )
 
+
+def _parse_gramjs(data: bytes) -> tuple[int, str, int, bytes] | None:
+    """Parse a GramJS string session.
+
+    GramJS (the MTProto client used by the reference project) stores::
+
+        dc_id (1 byte) | address length (2 bytes, Int16BE) | server address
+        (ASCII, or 16 raw bytes when the length field is > 100) | port
+        (2 bytes, Int16BE) | auth key (256 bytes)
+    """
+    if len(data) < 1 + 2 + 2 + 256:
+        return None
+    dc_id = data[0]
+    if not 1 <= dc_id <= 5:
+        return None
+    addr_len = struct.unpack(">H", data[1:3])[0]
+    if addr_len > 100:  # GramJS stores a raw IPv6 address in this case
+        address_bytes = data[3:19]
+        port = struct.unpack(">H", data[19:21])[0]
+        key = data[21:]
+        try:
+            address = ipaddress.ip_address(address_bytes).compressed
+        except ValueError:
+            return None
+    else:
+        if addr_len == 0 or 3 + addr_len + 2 > len(data):
+            return None
+        try:
+            address = data[3 : 3 + addr_len].decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        port = struct.unpack(">H", data[3 + addr_len : 5 + addr_len])[0]
+        key = data[5 + addr_len :]
+    if len(key) != 256 or not any(key):
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    return dc_id, address, port, key
+
 _PYROGRAM_SIZE = 271  # dc_id(1) + test_mode(4) + auth_key(256) + takeout(4) + ip(4) + port(2)
 
 # Official Telegram data-centre addresses, used as a fallback when a session
@@ -117,6 +156,12 @@ def parse_session(value: str) -> tuple[int, str, int, bytes, str]:
             continue
         dc_id, ip, port, key = struct.unpack(fmt, data)
         return dc_id, ipaddress.ip_address(ip).compressed, port, key, name
+
+    # GramJS layout (dc id, length-prefixed address, port, key)
+    gramjs = _parse_gramjs(data)
+    if gramjs is not None:
+        dc_id, address, port, key = gramjs
+        return dc_id, address, port, key, "gramjs"
 
     # Unknown layout: locate the auth key and interpret the metadata around it.
     if len(data) >= 256:
