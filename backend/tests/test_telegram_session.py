@@ -95,3 +95,25 @@ def test_describe_session_is_not_sensitive():
     assert KEY.hex() not in serialised
     broken = describe_session("nonsense")
     assert broken["ok"] is False
+
+
+def test_unknown_layout_is_detected_automatically():
+    """A payload with an unknown metadata size is still parsed (key is located)."""
+    key = bytes((i * 37 + 11) % 256 or 1 for i in range(256))
+    meta = struct.pack(">BI", 2, 0) + b"\x00" * 12  # 18 bytes of unknown metadata
+    payload = base64.urlsafe_b64encode(meta + key).decode()
+    dc_id, address, port, parsed_key, layout = parse_session(payload)
+    assert layout == "auto"
+    assert parsed_key == key
+    assert dc_id == 2
+    assert address
+    assert port in (443, 80, 8888)
+
+
+def test_unknown_layout_with_trailing_bytes():
+    key = bytes((i * 53 + 7) % 256 or 3 for i in range(256))
+    payload = base64.urlsafe_b64encode(struct.pack(">B", 4) + key + b"\x00" * 8).decode()
+    dc_id, address, port, parsed_key, layout = parse_session(payload)
+    assert parsed_key == key
+    assert dc_id == 4
+    assert layout == "auto"

@@ -23,6 +23,7 @@ import base64
 import binascii
 import ipaddress
 import struct
+from collections import Counter
 
 from telethon.crypto import AuthKey
 from telethon.sessions import StringSession
@@ -35,6 +36,38 @@ _LAYOUTS: tuple[tuple[str, str, int], ...] = (
 )
 
 _PYROGRAM_SIZE = 271  # dc_id(1) + test_mode(4) + auth_key(256) + takeout(4) + ip(4) + port(2)
+
+# Official Telegram data-centre addresses, used as a fallback when a session
+# payload carries the DC id but not a usable server address.
+_DC_ADDRESSES = {
+    1: "149.154.175.53",
+    2: "149.154.167.51",
+    3: "149.154.175.100",
+    4: "149.154.167.91",
+    5: "91.108.56.130",
+}
+
+
+def _key_likeness(window: bytes) -> int:
+    """Lower is better: how much a 256-byte window looks like uniform random data.
+
+    An auth key is 256 uniformly random bytes, so every byte value occurs
+    roughly once. Any padding, zeroed tail or repeated byte pushes the
+    chi-square style score up.
+    """
+    counts = Counter(window)
+    return sum((count - 1) ** 2 for count in counts.values())
+
+
+def _find_key_windows(data: bytes, size: int = 256) -> list[int]:
+    """Rank candidate offsets for the auth key inside an unknown payload."""
+    if len(data) <= size:
+        return [0]
+    scored = []
+    for offset in range(0, len(data) - size + 1):
+        scored.append((_key_likeness(data[offset : offset + size]), offset))
+    scored.sort()
+    return [offset for _score, offset in scored[:8]]
 
 
 class SessionFormatError(ValueError):
@@ -85,10 +118,60 @@ def parse_session(value: str) -> tuple[int, str, int, bytes, str]:
         dc_id, ip, port, key = struct.unpack(fmt, data)
         return dc_id, ipaddress.ip_address(ip).compressed, port, key, name
 
+    # Unknown layout: locate the auth key and interpret the metadata around it.
+    if len(data) >= 256:
+        candidates = [len(data) - 256, *_find_key_windows(data)]
+        best: tuple[int, int, str, int, bytes] | None = None
+        for offset in dict.fromkeys(candidates):  # keep order, drop duplicates
+            if offset < 0:
+                continue
+            key = data[offset : offset + 256]
+            if not any(key):
+                continue
+            meta = data[:offset]
+            trailing = data[offset + 256 :]
+            dc_id, address, port, confidence = _interpret_metadata(meta, trailing)
+            score = confidence * 10 - _key_likeness(key)
+            if best is None or score > best[0]:
+                best = (score, dc_id, address, port, key)
+        if best is not None:
+            _score, dc_id, address, port, key = best
+            return dc_id, address, port, key, "auto"
+
     raise SessionFormatError(
         f"unsupported telegram session payload size ({len(data)} bytes); "
         "expected a Telethon string session"
     )
+
+
+def _interpret_metadata(meta: bytes, trailing: bytes) -> tuple[int, str, int, int]:
+    """Best-effort interpretation of the metadata surrounding an auth key.
+
+    Returns ``(dc_id, server_address, port, confidence)``.
+    """
+    score = 0
+    dc_id = meta[0] if meta and 1 <= meta[0] <= 5 else 2
+    if meta and 1 <= meta[0] <= 5:
+        score += 2
+    address = _DC_ADDRESSES.get(dc_id, _DC_ADDRESSES[2])
+    port = 443
+
+    # A classic Telethon header sits right before the key: dc_id, ip, port.
+    if len(meta) >= 7:
+        candidate_ip = meta[1:5]
+        candidate_port = struct.unpack(">H", meta[5:7])[0]
+        if candidate_port in (443, 80, 8888) and all(0 < b < 255 for b in candidate_ip):
+            score += 4
+            return dc_id, ipaddress.ip_address(candidate_ip).compressed, candidate_port, score
+
+    # Port stored as the last two bytes of the metadata.
+    if len(meta) >= 2:
+        candidate_port = struct.unpack(">H", meta[-2:])[0]
+        if candidate_port in (443, 80, 8888):
+            score += 1
+            port = candidate_port
+
+    return dc_id, address, port, score
 
 
 def build_session(value: str) -> StringSession:
