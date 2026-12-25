@@ -81,7 +81,7 @@ def _settings(tmp_path, **overrides) -> Settings:
 
 def _patch(monkeypatch, client_cls):
     monkeypatch.setattr(storage_telegram, "TelegramClient", client_cls)
-    monkeypatch.setattr(storage_telegram, "StringSession", FakeSession)
+    monkeypatch.setattr(storage_telegram, "build_session", lambda value: FakeSession(value))
 
 
 async def test_start_connect_and_resolve_channel(tmp_path, monkeypatch):

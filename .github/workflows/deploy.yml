@@ -93,6 +93,8 @@ jobs:
             docker ps -a --filter name=skyvault-verify || true
             echo "### container inspect (exit code / state)"
             docker inspect skyvault-verify --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' || true
+            echo "### session format (layout only, never the secret)"
+            docker exec skyvault-verify python -c "import json,os;from app.services.telegram_session import describe_session;print(json.dumps(describe_session(os.environ.get('TELEGRAM_SESSION',''))))" 2>&1 | tail -3 || true
             echo "### docker logs"
             docker logs skyvault-verify 2>&1 | tail -80 || true
             echo "### last health payload"
