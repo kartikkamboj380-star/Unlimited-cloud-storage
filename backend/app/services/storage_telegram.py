@@ -20,7 +20,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from telethon import TelegramClient, functions, types
+from telethon import TelegramClient, functions, types, utils
 from telethon.errors import FileMigrateError, FileReferenceExpiredError, FloodWaitError
 from telethon.network import MTProtoSender
 from telethon.sessions import StringSession
@@ -151,7 +151,7 @@ class TelegramStorage(StorageBackend):
         if not s.channel_id:
             raise StorageError("TELEGRAM_CHANNEL_ID missing or invalid")
         client = TelegramClient(
-            StringSession(s.telegram_session),
+            StringSession(s.telegram_session.strip()),
             s.telegram_api_id,
             s.telegram_api_hash,
             connection_retries=5,
@@ -172,20 +172,38 @@ class TelegramStorage(StorageBackend):
     async def _resolve_channel(self) -> Any:
         client = self._client
         assert client is not None
+        target_marked = utils.get_peer_id(types.PeerChannel(self._settings.channel_id))
+        # 1) Try direct resolution (works when the session has the entity cached)
         try:
             entity = await client.get_entity(types.PeerChannel(self._settings.channel_id))
             self._channel_title = getattr(entity, "title", "") or ""
             return entity
         except (ValueError, TypeError):
-            # Fall back to scanning dialogs (handles fresh sessions without cached entities)
-            async for dialog in client.iter_dialogs():
-                if getattr(dialog.id, "channel_id", None) == self._settings.channel_id:
-                    self._channel_title = dialog.name or ""
-                    return dialog.entity
-            raise StorageError(
-                f"Storage channel {self._settings.channel_id} not found. "
-                "Make sure the session account is a member of the channel."
-            ) from None
+            pass
+        # 2) Server-side resolution: works for any channel the account participates in,
+        #    even with a brand-new session that has no cached entities.
+        try:
+            result = await client(
+                functions.channels.GetChannelsRequest(
+                    channel=[types.InputChannel(self._settings.channel_id, 0)]
+                )
+            )
+            chats = getattr(result, "chats", None) or []
+            if chats:
+                self._channel_title = getattr(chats[0], "title", "") or ""
+                return chats[0]
+        except Exception as exc:  # noqa: BLE001 - fall through to the dialogs scan
+            log.debug("GetChannelsRequest resolution failed: %s", exc)
+        # 3) Scan dialogs comparing marked ids (dialog.id is a marked -100... integer)
+        async for dialog in client.iter_dialogs():
+            if dialog.id == target_marked:
+                self._channel_title = dialog.name or ""
+                return dialog.entity
+        raise StorageError(
+            f"Storage channel {self._settings.channel_id} not found. "
+            "Make sure the session account is a member of the channel "
+            "(and that TELEGRAM_CHANNEL_ID matches, e.g. -1006019000945)."
+        ) from None
 
     async def stop(self) -> None:
         for pool in self._pools.values():
