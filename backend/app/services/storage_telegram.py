@@ -137,6 +137,7 @@ class TelegramStorage(StorageBackend):
         self._pools: dict[int, _SenderPool] = {}
         self._pool_lock = asyncio.Lock()
         self._authorized = False
+        self._started = False
         self._channel_title = ""
         self._parallel = True  # gracefully degraded at runtime if internals missing
 
@@ -173,39 +174,52 @@ class TelegramStorage(StorageBackend):
         log.info("Telegram storage ready: channel %s (%s)", s.channel_id, self._channel_title)
 
     async def _resolve_channel(self) -> Any:
+        """Resolve the storage channel entity, trying every known strategy.
+
+        A Telegram session string does not carry the channel access hash, so the
+        entity usually has to be discovered from the account's own dialog list
+        (dialog ids are *marked* -100... integers).
+        """
         client = self._client
         assert client is not None
-        target_marked = utils.get_peer_id(types.PeerChannel(self._settings.channel_id))
-        # 1) Try direct resolution (works when the session has the entity cached)
+        cid = self._settings.channel_id
+        target_marked = utils.get_peer_id(types.PeerChannel(cid))
+
+        # 1) Cached entity (the session already knows the channel)
         try:
-            entity = await client.get_entity(types.PeerChannel(self._settings.channel_id))
-            self._channel_title = getattr(entity, "title", "") or ""
-            return entity
-        except (ValueError, TypeError):
-            pass
-        # 2) Server-side resolution: works for any channel the account participates in,
-        #    even with a brand-new session that has no cached entities.
+            entity = await client.get_entity(types.PeerChannel(cid))
+            if entity is not None:
+                self._channel_title = getattr(entity, "title", "") or ""
+                log.info("Resolved channel %s from the session entity cache", cid)
+                return entity
+        except Exception as exc:  # noqa: BLE001
+            log.debug("get_entity failed for channel %s: %s", cid, exc)
+
+        # 2) Dialog scan — works for any account that is a member of the channel
         try:
-            result = await client(
-                functions.channels.GetChannelsRequest(
-                    channel=[types.InputChannel(self._settings.channel_id, 0)]
-                )
-            )
+            async for dialog in client.iter_dialogs():
+                if dialog.id == target_marked:
+                    self._channel_title = dialog.name or getattr(dialog.entity, "title", "") or ""
+                    log.info("Resolved channel %s from the account dialogs", cid)
+                    return dialog.entity
+        except Exception as exc:  # noqa: BLE001
+            log.debug("dialog scan failed: %s", exc)
+
+        # 3) Server-side resolution when the access hash happens to be known
+        try:
+            peer = client.session.get_input_entity(types.PeerChannel(cid))
+            result = await client(functions.channels.GetChannelsRequest(id=[peer]))
             chats = getattr(result, "chats", None) or []
             if chats:
                 self._channel_title = getattr(chats[0], "title", "") or ""
                 return chats[0]
-        except Exception as exc:  # noqa: BLE001 - fall through to the dialogs scan
-            log.debug("GetChannelsRequest resolution failed: %s", exc)
-        # 3) Scan dialogs comparing marked ids (dialog.id is a marked -100... integer)
-        async for dialog in client.iter_dialogs():
-            if dialog.id == target_marked:
-                self._channel_title = dialog.name or ""
-                return dialog.entity
+        except Exception as exc:  # noqa: BLE001
+            log.debug("channels.GetChannels failed for %s: %s", cid, exc)
+
         raise StorageError(
-            f"Storage channel {self._settings.channel_id} not found. "
-            "Make sure the session account is a member of the channel "
-            "(and that TELEGRAM_CHANNEL_ID matches, e.g. -1006019000945)."
+            f"Storage channel {cid} not found for this Telegram account. "
+            "Make sure the session account is a member of the channel and that "
+            "TELEGRAM_CHANNEL_ID matches it (e.g. -1006019000945)."
         ) from None
 
     async def stop(self) -> None:
