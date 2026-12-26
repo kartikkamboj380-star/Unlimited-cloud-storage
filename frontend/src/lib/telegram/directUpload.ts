@@ -82,7 +82,8 @@ function randomLong() {
   for (let i = 0; i < 8; i += 1) {
     out = out.shiftLeft(8).or(bigInteger(Math.floor(Math.random() * 256)));
   }
-  return out.and(bigInteger("7fffffffffffffff"));
+  // keep the id positive and inside the signed 64 bit range
+  return out.and(bigInteger("9223372036854775807"));
 }
 
 /** Resolve the channel the document is posted into. */
