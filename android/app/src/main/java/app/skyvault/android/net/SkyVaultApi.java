@@ -87,10 +87,12 @@ public class SkyVaultApi {
 
     /** The files of a folder (or of the root). */
     public List<FileItem> files(String folderId, String search, int limit) throws IOException {
-        StringBuilder path = new StringBuilder("/api/files?limit=").append(limit);
-        if (folderId != null && !folderId.isEmpty()) {
-            path.append("&folderId=").append(encode(folderId));
-        }
+        // the root of the drive is the folder "root" - without the parameter
+        // the server would answer with the files of every folder
+        String folder = folderId == null || folderId.isEmpty() ? "root" : folderId;
+        StringBuilder path = new StringBuilder("/api/files?pageSize=")
+                .append(Math.min(100, Math.max(1, limit)))
+                .append("&folderId=").append(encode(folder));
         if (search != null && !search.isEmpty()) {
             path.append("&search=").append(encode(search));
         }

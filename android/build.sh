@@ -204,10 +204,11 @@ if [ "$BUNDLE" = "1" ]; then
     --version-name "$VERSION_NAME" \
     --auto-add-overlay \
     "$BUILD/compiled/resources.zip"
+  python3 "$HERE/tools/make_module_zip.py" \
+    "$BUILD/out/base.apk" "$BUILD/dex/classes.dex" "$BUILD/out/base.zip"
   java -jar "$BUNDLETOOL" build-bundle \
-    --modules=base \
-    --output="$BUILD/out/skyvault-$VERSION_NAME.aab" \
-    "$BUILD/out/base.apk"
+    --modules="$BUILD/out/base.zip" \
+    --output="$BUILD/out/skyvault-$VERSION_NAME.aab"
   cp "$BUILD/out/skyvault-$VERSION_NAME.aab" "$HERE/dist/skyvault-$VERSION_NAME.aab"
   echo "==> $HERE/dist/skyvault-$VERSION_NAME.aab"
 fi
