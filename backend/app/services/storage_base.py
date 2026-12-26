@@ -160,17 +160,21 @@ class StorageBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def open_part(self, ref: int) -> PartHandle:
-        """Resolve a part ref into a fresh readable handle."""
+    async def open_part(self, ref: int, chat_id: int | None = None) -> PartHandle:
+        """Resolve a part ref into a fresh readable handle.
+
+        ``chat_id`` selects the channel the part lives in (``None`` = the
+        shared storage channel).
+        """
 
     @abstractmethod
     async def read_block(self, handle: PartHandle, offset: int, length: int) -> bytes:
         """Read exactly `length` bytes at `offset` (length may be truncated at EOF)."""
 
     @abstractmethod
-    async def delete_parts(self, refs: list[int]) -> None:
+    async def delete_parts(self, refs: list[int], chat_id: int | None = None) -> None:
         """Delete stored parts (best effort)."""
 
     @abstractmethod
-    async def iter_captions(self) -> AsyncIterator[tuple[int, int, dict]]:
+    async def iter_captions(self, chat_id: int | None = None) -> AsyncIterator[tuple[int, int, dict]]:
         """Yield (ref, size, meta) for every stored part (disaster recovery scan)."""

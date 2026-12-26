@@ -21,6 +21,7 @@ import copy
 import hashlib
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -322,6 +323,8 @@ class TelegramStorage(StorageBackend):
         self._started = False
         self._channel_title = ""
         self._parallel = True  # gracefully degraded at runtime if internals missing
+        # private channels (one per user) that were created by this process
+        self._chat_entities: dict[int, Any] = {}
         self._dc_override: int | None = None  # set while re-uploading after a DC migration
 
     # ---------------------------------------------------------------- lifecycle
@@ -589,11 +592,96 @@ class TelegramStorage(StorageBackend):
 
     # --------------------------------------------------------------- download
 
-    async def open_part(self, ref: int) -> PartHandle:
+    async def _entity_for(self, chat_id: int | None) -> Any:
+        """Return the chat entity of ``chat_id`` (the shared channel by default)."""
         assert self._client is not None
+        if not chat_id or chat_id == self._settings.channel_id:
+            return self._entity
+        if chat_id in self._chat_entities:
+            return self._chat_entities[chat_id]
+        entity = await self._client.get_entity(chat_id)
+        self._chat_entities[chat_id] = entity
+        return entity
+
+    async def create_user_channel(self, title: str) -> tuple[int, str]:
+        """Create a private channel for one user and return (chat id, invite link).
+
+        The user joins the channel with their own Telegram account, so the
+        device can upload into it directly - the application server never sees
+        the bytes. The channel holds the files of exactly one account.
+        """
+        assert self._client is not None
+        created = await self._client(
+            functions.channels.CreateChannelRequest(
+                title=title[:64],
+                about="SkyVault private storage",
+                megagroup=False,
+            )
+        )
+        entity = None
+        for chat in getattr(created, "chats", None) or []:
+            entity = chat
+            break
+        if entity is None:
+            raise StorageError("could not create the private storage channel")
+        self._chat_entities[int(entity.id)] = entity
+        invite = await self._client(
+            functions.messages.ExportChatInviteRequest(
+                peer=entity,
+                title="SkyVault",
+                request_approval=False,
+                expire_date=int(time.time()) + 3600,
+                usage_limit=1,
+            )
+        )
+        link = getattr(invite, "link", None)
+        if not link:
+            raise StorageError("could not create an invite link for the private channel")
+        return int(entity.id), str(link)
+
+    async def export_invite_link(self, chat_id: int) -> str:
+        """Export a single use invite link for a private channel."""
+        assert self._client is not None
+        entity = await self._entity_for(chat_id)
+        invite = await self._client(
+            functions.messages.ExportChatInviteRequest(
+                peer=entity,
+                title="SkyVault",
+                request_approval=False,
+                expire_date=int(time.time()) + 3600,
+                usage_limit=1,
+            )
+        )
+        link = getattr(invite, "link", None)
+        if not link:
+            raise StorageError("could not export an invite link")
+        return str(link)
+
+    async def describe_parts(self, chat_id: int, message_ids: list[int]) -> list[dict]:
+        """Return the size and caption of the given documents of a channel."""
+        assert self._client is not None
+        entity = await self._entity_for(chat_id)
+        result = await self._client.get_messages(entity, ids=list(message_ids))
+        messages = result if isinstance(result, (list, tuple)) else [result]
+        out: list[dict] = []
+        for msg in messages:
+            if msg is None or not hasattr(msg, "document"):
+                continue
+            out.append(
+                {
+                    "message_id": int(msg.id),
+                    "size": int(msg.document.size),
+                    "caption": (msg.message or "")[:1000],
+                }
+            )
+        return out
+
+    async def open_part(self, ref: int, chat_id: int | None = None) -> PartHandle:
+        assert self._client is not None
+        entity = await self._entity_for(chat_id)
         # NOTE: Telethon returns a *list* when ``ids`` is a list and a single
         # message when it is a plain id - handle both shapes.
-        result = await self._client.get_messages(self._entity, ids=[ref])
+        result = await self._client.get_messages(entity, ids=[ref])
         msg = result[0] if isinstance(result, (list, tuple)) and result else result
         if msg is None or isinstance(msg, (list, tuple)):
             raise StorageError(f"stored part {ref} is missing from the channel")
@@ -692,20 +780,22 @@ class TelegramStorage(StorageBackend):
 
     # ----------------------------------------------------------------- delete
 
-    async def delete_parts(self, refs: list[int]) -> None:
+    async def delete_parts(self, refs: list[int], chat_id: int | None = None) -> None:
         if not refs or self._client is None:
             return
+        entity = await self._entity_for(chat_id)
         for i in range(0, len(refs), 100):
             try:
-                await self._client.delete_messages(self._entity, refs[i : i + 100])
+                await self._client.delete_messages(entity, refs[i : i + 100])
             except Exception as exc:  # noqa: BLE001
                 log.warning("Failed to delete parts %s: %s", refs[i : i + 100], exc)
 
     # ------------------------------------------------------- disaster recovery
 
-    async def iter_captions(self) -> AsyncIterator[tuple[int, int, dict]]:
+    async def iter_captions(self, chat_id: int | None = None) -> AsyncIterator[tuple[int, int, dict]]:
         assert self._client is not None
-        async for msg in self._client.iter_messages(self._entity):
+        entity = await self._entity_for(chat_id)
+        async for msg in self._client.iter_messages(entity):
             doc = getattr(msg, "document", None)
             if doc is None:
                 continue

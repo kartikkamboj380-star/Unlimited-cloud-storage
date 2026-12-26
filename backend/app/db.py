@@ -1,7 +1,7 @@
 """Async database engine/session with SQLite pragmas tuned for concurrent access."""
 from __future__ import annotations
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from .models import Base
@@ -33,3 +33,15 @@ def build_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 async def init_db(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Lightweight migrations for databases that were created by an older
+        # version: SQLite cannot add a column with create_all().
+        rows = await conn.execute(text("PRAGMA table_info(file_parts)"))
+        columns = {row[1] for row in rows}
+        if columns and "chat_id" not in columns:
+            await conn.execute(
+                text("ALTER TABLE file_parts ADD COLUMN chat_id BIGINT NOT NULL DEFAULT 0")
+            )
+        rows = await conn.execute(text("PRAGMA table_info(users)"))
+        columns = {row[1] for row in rows}
+        if columns and "telegram_chat_id" not in columns:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN telegram_chat_id BIGINT"))

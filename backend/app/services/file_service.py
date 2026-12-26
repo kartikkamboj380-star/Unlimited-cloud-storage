@@ -92,7 +92,7 @@ class FileService:
             async with handle_lock:
                 if part.idx in handles:
                     return await handles[part.idx]
-                fut = asyncio.ensure_future(self.storage.open_part(part.ref))
+                fut = asyncio.ensure_future(self.storage.open_part(part.ref, part.chat_id))
                 handles[part.idx] = fut
                 return await fut
 
@@ -190,7 +190,13 @@ class FileService:
             .all()
         )
         if part_rows:
-            await self.storage.delete_parts([p.ref for p in part_rows])
+            # the parts of a file can live in different channels (the shared
+            # one or the private channel of the account)
+            by_chat: dict[int, list[int]] = {}
+            for part in part_rows:
+                by_chat.setdefault(int(part.chat_id or 0), []).append(part.ref)
+            for chat_id, refs in by_chat.items():
+                await self.storage.delete_parts(refs, chat_id or None)
             await db.execute(delete(FilePart).where(FilePart.file_id == file_row.id))
         await db.execute(delete(Share).where(Share.file_id == file_row.id))
         user = await db.get(User, file_row.owner_id)

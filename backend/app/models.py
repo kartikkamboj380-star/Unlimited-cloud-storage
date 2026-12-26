@@ -37,6 +37,8 @@ class User(Base):
     provider_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Private Telegram channel of this account (used by the direct upload).
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_login: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -80,6 +82,9 @@ class FilePart(Base):
     idx: Mapped[int] = mapped_column(Integer)
     ref: Mapped[int] = mapped_column(BigInteger)  # Telegram message id (or mock ref)
     size: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Chat the part lives in. 0 = the shared storage channel, otherwise the id
+    # of the private channel that belongs to the owner of the file.
+    chat_id: Mapped[int] = mapped_column(BigInteger, default=0, index=True)
 
 
 class UploadSession(Base):

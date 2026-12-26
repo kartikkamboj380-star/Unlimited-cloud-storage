@@ -231,17 +231,19 @@ jobs:
           REGISTRATION_ENABLED: ${{ vars.REGISTRATION_ENABLED || 'true' }}
           PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
         run: |
-          set -o pipefail
+          set +e
           {
             # only ever report *whether* a value is present - never the value
             echo "api_id present: $([ -n "$TELEGRAM_API_ID" ] && echo yes || echo no)"
             echo "api_hash present: $([ -n "$TELEGRAM_API_HASH" ] && echo yes || echo no)"
             echo "session present: $([ -n "$TELEGRAM_SESSION" ] && echo yes || echo no)"
             echo "public key: $(ls -l deploy/deploy_public_key.pem 2>&1)"
+            python3 -c "import cryptography, sys; print('cryptography', cryptography.__version__)"
             python3 scripts/deploy/encrypt_payload.py \
               --public-key deploy/deploy_public_key.pem --out payload.b64
-          } 2>&1 | tee encrypt.log
-          rc=${PIPESTATUS[0]}
+          } > encrypt.log 2>&1
+          rc=$?
+          cat encrypt.log
           if [ "$rc" -ne 0 ]; then
             echo "::error title=Payload encryption failed::$(tail -8 encrypt.log | tr '\n' '|' | head -c 1500)"
           fi
@@ -251,11 +253,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -o pipefail
+          set +e
           python3 scripts/deploy/publish_payload.py \
             --repo "${{ github.repository }}" --branch deploy-payload \
-            --file deploy/payload.b64 --payload payload.b64 2>&1 | tee publish.log
-          rc=${PIPESTATUS[0]}
+            --file deploy/payload.b64 --payload payload.b64 > publish.log 2>&1
+          rc=$?
+          cat publish.log
           if [ "$rc" -ne 0 ]; then
             echo "::error title=Publishing the payload failed::$(tail -8 publish.log | tr '\n' '|' | head -c 1500)"
           fi

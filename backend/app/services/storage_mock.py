@@ -147,7 +147,7 @@ class MockStorage(StorageBackend):
             self._meta_path(ref).write_text(json.dumps(meta))
         return ref
 
-    async def open_part(self, ref: int) -> PartHandle:
+    async def open_part(self, ref: int, chat_id: int | None = None) -> PartHandle:
         p = self._part_path(ref)
         if not p.exists():
             raise FileNotFoundError(f"mock part {ref} missing")
@@ -163,12 +163,12 @@ class MockStorage(StorageBackend):
 
         return await asyncio.to_thread(_read)
 
-    async def delete_parts(self, refs: list[int]) -> None:
+    async def delete_parts(self, refs: list[int], chat_id: int | None = None) -> None:
         for ref in refs:
             self._part_path(ref).unlink(missing_ok=True)
             self._meta_path(ref).unlink(missing_ok=True)
 
-    async def iter_captions(self) -> AsyncIterator[tuple[int, int, dict]]:
+    async def iter_captions(self, chat_id: int | None = None) -> AsyncIterator[tuple[int, int, dict]]:
         for meta_file in sorted(self._dir.glob("part-*.json")):
             try:
                 meta = json.loads(meta_file.read_text())

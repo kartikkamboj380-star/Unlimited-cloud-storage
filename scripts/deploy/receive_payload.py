@@ -23,11 +23,13 @@ import urllib.request
 try:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 except ImportError:  # pragma: no cover
     print("cryptography is required: pip install 'PyJWT[crypto]'", file=sys.stderr)
     raise
 
 API = "https://api.github.com"
+FORMAT = b"SV1"
 
 
 def fetch(repo: str, branch: str, path: str, token: str | None) -> str:
@@ -43,12 +45,37 @@ def fetch(repo: str, branch: str, path: str, token: str | None) -> str:
     return data["content"]
 
 
+def decrypt(private_key, blob: bytes) -> bytes:
+    """Decrypt a payload that was encrypted by ``encrypt_payload.py``."""
+    if not blob.startswith(FORMAT):
+        raise ValueError("unknown payload format")
+    offset = len(FORMAT)
+    key_len = int.from_bytes(blob[offset : offset + 2], "big")
+    offset += 2
+    wrapped = blob[offset : offset + key_len]
+    offset += key_len
+    nonce = blob[offset : offset + 12]
+    offset += 12
+    sealed = blob[offset:]
+    key = private_key.decrypt(  # type: ignore[union-attr]
+        wrapped,
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=None,
+        ),
+    )
+    return AESGCM(key).decrypt(nonce, sealed, None)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=os.environ.get("DEPLOY_REPO", ""))
     parser.add_argument("--branch", default="deploy-payload")
     parser.add_argument("--path", default="deploy/payload.b64")
-    parser.add_argument("--private-key", default=str(pathlib.Path.home() / ".skyvault" / "deploy_private.pem"))
+    parser.add_argument(
+        "--private-key", default=str(pathlib.Path.home() / ".skyvault" / "deploy_private.pem")
+    )
     parser.add_argument("--out", default=str(pathlib.Path.home() / ".skyvault" / "app.env"))
     parser.add_argument("--token", default=os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "")
     args = parser.parse_args()
@@ -58,16 +85,12 @@ def main() -> int:
         return 1
 
     encoded = fetch(args.repo, args.branch, args.path, args.token or None).strip()
-    ciphertext = base64.b64decode(encoded)
+    blob = base64.b64decode(encoded)
 
     with open(args.private_key, "rb") as handle:
         private_key = serialization.load_pem_private_key(handle.read(), password=None)
 
-    plaintext = private_key.decrypt(  # type: ignore[union-attr]
-        ciphertext,
-        padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
-    )
-    settings = json.loads(plaintext)
+    settings = json.loads(decrypt(private_key, blob))
 
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
