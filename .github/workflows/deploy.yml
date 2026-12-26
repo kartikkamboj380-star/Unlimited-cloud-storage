@@ -192,6 +192,19 @@ jobs:
           fi
           echo "::error title=Multi chunk verification passed::$(grep -E 'checks passed|parts=' chunks.log | tr '\n' ' ' | head -c 900)"
 
+      - name: Bandwidth benchmark against the real storage backend
+        run: |
+          set +e
+          python3 scripts/benchmark_traffic.py --base-url http://localhost:8000 --size-mb 12 \
+            --email bench-deploy@example.com --password strongpass1 > bench.log 2>&1
+          RC=$?
+          cat bench.log
+          cat bench.log >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=Benchmark failed::$(tail -5 bench.log | tr '\n' '|' | head -c 900)"
+            exit 1
+          fi
+
       - name: Stop verification container
         if: always()
         run: docker rm -f skyvault-verify || true
@@ -213,6 +226,24 @@ jobs:
           TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
         run: node --import tsx scripts/verify_direct_upload.ts
+
+  direct-download:
+    name: Direct Telegram-to-phone download (no backend relay)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Pull a file straight out of Telegram (the app server is not even started)
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+        run: node --import tsx scripts/verify_direct_download.ts
 
   publish-payload:
     name: Publish encrypted deployment payload

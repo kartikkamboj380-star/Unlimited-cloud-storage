@@ -116,3 +116,18 @@ jobs:
           done
           python3 scripts/verify_deployment.py --base-url http://localhost:8001 --large-size-mb 12
           docker rm -f e2e-chunks > /dev/null
+
+      - name: Bandwidth benchmark (relayed vs. direct)
+        run: |
+          docker run -d --name bench -p 8002:8000 \
+            -e TELEGRAM_MOCK=1 \
+            -e JWT_SECRET=ci-bench-secret-ci-bench-secret-0123 \
+            skyvault:ci-${{ github.sha }}
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8002/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 scripts/benchmark_traffic.py --base-url http://localhost:8002 --size-mb 64 \
+            --require-direct | tee benchmark.txt
+          cat benchmark.txt >> "$GITHUB_STEP_SUMMARY"
+          docker rm -f bench > /dev/null

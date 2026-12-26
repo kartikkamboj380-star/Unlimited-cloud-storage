@@ -75,6 +75,8 @@ class MockStorage(StorageBackend):
         self._dir = base_dir
         self._dir.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
+        # the mock hands out private channels like the telegram backend
+        self._next_chat_id = 9_000_000_000
 
     def _part_path(self, ref: int) -> Path:
         return self._dir / f"part-{ref}.bin"
@@ -176,3 +178,56 @@ class MockStorage(StorageBackend):
                 yield ref, self._part_path(ref).stat().st_size, meta
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
+
+    # ------------------------------------------------------------------
+    # Private channels (the "direct" mode).
+    #
+    # The mock backend behaves like the telegram one: every account gets its
+    # own channel, the parts remember in which channel they live and the
+    # server can look up the size of a document. That makes the whole direct
+    # flow testable without a Telegram account.
+    # ------------------------------------------------------------------
+
+    async def create_user_channel(self, title: str) -> tuple[int, str]:
+        async with self._lock:
+            self._next_chat_id += 1
+            chat_id = self._next_chat_id
+        return chat_id, f"https://t.me/+mock{chat_id}"
+
+    async def export_invite_link(self, chat_id: int) -> str:
+        return f"https://t.me/+mock{chat_id}"
+
+    async def describe_parts(self, chat_id: int, message_ids: list[int]) -> list[dict]:
+        out: list[dict] = []
+        for message_id in message_ids:
+            meta_file = self._meta_path(message_id)
+            part = self._part_path(message_id)
+            if not meta_file.exists() or not part.exists():
+                continue
+            try:
+                meta = json.loads(meta_file.read_text())
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            # a document only exists in the channel it was posted into
+            if int(meta.get("chat_id", 0)) != int(chat_id):
+                continue
+            out.append(
+                {
+                    "message_id": int(message_id),
+                    "size": part.stat().st_size,
+                    "caption": str(meta.get("caption", ""))[:1000],
+                }
+            )
+        return out
+
+    async def store_document(
+        self, chat_id: int, message_id: int, data: bytes, caption: str = ""
+    ) -> dict:
+        """Pretend that a device posted a document into the private channel."""
+        ref = int(message_id)
+        async with self._lock:
+            self._part_path(ref).write_bytes(data)
+            self._meta_path(ref).write_text(
+                json.dumps({"chat_id": int(chat_id), "caption": caption})
+            )
+        return {"message_id": ref, "size": len(data)}
