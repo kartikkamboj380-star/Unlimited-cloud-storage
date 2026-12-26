@@ -20,6 +20,10 @@ on:
         description: "Optional stress test size in MiB (0 = disabled, e.g. 10240 for 10 GiB)"
         required: false
         default: "0"
+      public_url:
+        description: "Public URL of the deployment to verify (falls back to the PUBLIC_DEPLOY_URL variable)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -271,7 +275,7 @@ jobs:
     steps:
       - name: Check the public endpoint
         env:
-          DEPLOY_URL: ${{ vars.PUBLIC_DEPLOY_URL }}
+          DEPLOY_URL: ${{ vars.PUBLIC_DEPLOY_URL || inputs.public_url }}
         run: |
           if [ -z "$DEPLOY_URL" ]; then
             echo "PUBLIC_DEPLOY_URL is not configured - skipping the public check"
