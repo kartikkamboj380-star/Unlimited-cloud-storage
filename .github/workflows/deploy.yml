@@ -24,6 +24,10 @@ on:
         description: "Public URL of the deployment to verify (falls back to the PUBLIC_DEPLOY_URL variable)"
         required: false
         default: ""
+      public_retries:
+        description: "How often the public endpoint is polled (20 x 15s = 5 minutes by default)"
+        required: false
+        default: "20"
 
 permissions:
   contents: read
@@ -276,6 +280,7 @@ jobs:
       - name: Check the public endpoint
         env:
           DEPLOY_URL: ${{ vars.PUBLIC_DEPLOY_URL || inputs.public_url }}
+          PUBLIC_RETRIES: ${{ inputs.public_retries || '20' }}
         run: |
           if [ -z "$DEPLOY_URL" ]; then
             echo "PUBLIC_DEPLOY_URL is not configured - skipping the public check"
@@ -288,7 +293,7 @@ jobs:
             URL="${URL%/}"
             [ -z "$URL" ] && continue
             echo "### checking $URL"
-            for i in $(seq 1 20); do
+            for i in $(seq 1 "$PUBLIC_RETRIES"); do
               ERR=$(curl -s --max-time 20 -o body.json -w "%{http_code}" "$URL/api/health" 2>&1) || true
               BODY=$(cat body.json 2>/dev/null || true)
               echo "$BODY"
