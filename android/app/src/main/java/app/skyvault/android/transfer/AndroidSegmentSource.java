@@ -310,13 +310,19 @@ public class AndroidSegmentSource implements SegmentSource {
 
         @Override
         public OutputStream streamForAppend(long at) throws IOException {
-            java.io.RandomAccessFile random = new java.io.RandomAccessFile(file, "rw");
+            final java.io.RandomAccessFile random = new java.io.RandomAccessFile(file, "rw");
             random.seek(at);
             offset = at;
+            // One descriptor, and one close of it. The stream made from the
+            // descriptor of a RandomAccessFile stands on the same number, so
+            // closing the stream and then the file returns that number twice -
+            // and whatever opened a socket in between loses the socket instead
+            // of a file that is already gone. The bytes are flushed first: that
+            // is the only thing the stream has to do before it is finished with.
             return new java.io.BufferedOutputStream(new java.io.FileOutputStream(random.getFD()), 64 * 1024) {
                 @Override
                 public void close() throws IOException {
-                    super.close();
+                    flush();
                     offset = random.length();
                     random.close();
                 }

@@ -264,6 +264,24 @@ def find(nodes: list[Node], text: str | None = None, rid: str | None = None,
     return None
 
 
+def labelled(nodes: list[Node], label: str) -> Node | None:
+    """The node of a screen that carries `label`, however it is written.
+
+    A theme shows the word of a button in capitals, a button may say itself in
+    its content description instead of its text, and a node that has no bounds
+    is on the screen but not of it - none of those are a reason to say that the
+    button is not there.
+    """
+    wanted = label.strip().lower()
+    for node in nodes:
+        if not rect(node):
+            continue
+        for value in (node.text, node.desc):
+            if value and value.strip().lower() == wanted:
+                return node
+    return None
+
+
 def row_action(nodes: list[Node], text: str, action: str) -> Node | None:
     """Finds the button `action` of the line that shows `text`.
 
@@ -456,6 +474,16 @@ class Test:
         if nodes is None:
             nodes = dump(self.adb)
         return shows_the_drive(nodes)
+
+    def find_button(self, label: str, timeout: float = 15) -> Node | None:
+        """Waits for the button of a dialog by the word on it."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            hit = labelled(dump(self.adb), label)
+            if hit is not None:
+                return hit
+            time.sleep(1)
+        return None
 
     def where(self) -> str:
         """The screen the app is on, in the words of the app itself."""
@@ -818,10 +846,20 @@ class Test:
         if share is None:
             raise RuntimeError("the menu of the file did not appear")
         self.tap(share)
-        time.sleep(1.5)
-        create = wait_for(self.adb, timeout=30, text="Create")
+        time.sleep(2)
+        create = self.find_button("Create", timeout=20)
         if create is None:
-            raise RuntimeError("the dialog of the link did not appear")
+            # a dialog taller than the screen keeps its buttons below it, and
+            # the words of the fields have to be read before anything can be
+            # decided - the keyboard is not opened by a dialog, so a swipe here
+            # scrolls the dialog and not the drive
+            self.adb.shell("input swipe 540 1500 540 700 300")
+            time.sleep(1.2)
+            create = self.find_button("Create", timeout=10)
+        if create is None:
+            self.screenshot("share-dialog")
+            raise RuntimeError("the dialog of the link did not appear - the screen holds: "
+                               + screen_summary(dump(self.adb)))
         self.tap(create)
         time.sleep(2)
         self.screenshot("share")
@@ -900,10 +938,10 @@ class Test:
             # same trap that hid the button of the account on the sign in
             self.adb.shell("input keyevent KEYCODE_BACK")
             time.sleep(1.2)
-            ok = wait_for(self.adb, timeout=25, text="OK", clickable=True)
+            ok = self.find_button("OK", timeout=25)
             if ok is None:
-                print("  what the screen shows: " + screen_summary(dump(self.adb)))
-                raise RuntimeError("the dialog of the search has no button")
+                raise RuntimeError("the dialog of the search has no button - the screen holds: "
+                                   + screen_summary(dump(self.adb)))
             self.tap(ok)
             time.sleep(2)
             present = wait_for(self.adb, timeout=15, text=FILE_NAME) is not None
@@ -923,7 +961,7 @@ class Test:
         self.tap(field)
         self.adb.shell("input keyevent KEYCODE_MOVE_END")
         self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 2)))
-        ok = wait_for(self.adb, timeout=20, text="OK", clickable=True)
+        ok = self.find_button("OK", timeout=20)
         self.tap(ok)
         time.sleep(2)
 

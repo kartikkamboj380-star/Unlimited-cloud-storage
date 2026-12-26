@@ -74,6 +74,14 @@ def dump_of(root: ET.Element) -> list[harness.Node]:
     return nodes
 
 
+def screen(*children):
+    """One screen: the nodes given, as a device would report them."""
+    root = node(clazz="android.widget.FrameLayout")
+    for child in children:
+        root.append(child)
+    return dump_of(root)
+
+
 def test_row_action() -> None:
     print("== the button of a line")
     screen = node(clazz="android.widget.FrameLayout", bounds="[0,0][1080,2340]")
@@ -238,12 +246,6 @@ def test_the_empty_drive_is_a_drive() -> None:
     files, and an Android list with no rows has nothing to say about itself.
     """
     print("== the drive with nothing in it")
-    def screen(*children):
-        root = node(clazz="android.widget.FrameLayout")
-        for child in children:
-            root.append(child)
-        return dump_of(root)
-
     empty = screen(node("app.skyvault.android:id/emptyText",
                         "This folder is empty", "[0,900][1080,1000]"),
                    node("app.skyvault.android:id/fab", "", "[880,1900][1040,2060]"))
@@ -290,6 +292,12 @@ def test_the_descriptor_outlives_its_block() -> None:
           "closeQuietly(stream);" not in body and "closeQuietly(descriptor);" in body)
     check("a stream that was closed says so instead of reading a dead descriptor",
           "the file is closed" in body and "private boolean closed" in body)
+    appending = source.split("streamForAppend(long at) throws IOException")[-1]
+    check("a resumed download closes one descriptor, not two",
+          "super.close();" not in appending.split("streamForRead")[0]
+          and "random.close();" in appending.split("streamForRead")[0])
+    check("the bytes of a download are flushed before the file is closed",
+          "flush();" in appending.split("streamForRead")[0].split("random.close()")[0])
     check("an offset is jumped to instead of read over",
           "channel.position(offset)" in source and "jump(file, offset)" in source)
     check("a file that cannot be jumped in is still walked to the offset",
@@ -303,6 +311,30 @@ def test_the_descriptor_outlives_its_block() -> None:
         else ui[ui.index("transferProgress.setProgress") - 600:]
     check("the reason of a failed transfer is shown on the screen",
           "current.message" in banner[:1200] and '"error".equals(current.status)' in banner[:1200])
+
+
+def test_a_button_says_itself_in_more_than_one_way() -> None:
+    """The word on a button is not always the word to search for.
+
+    The share dialog was on the screen and the test said it was not: it asked
+    for the text "Create" exactly, while the theme of the device writes the
+    word of a button in capitals.
+    """
+    print("== the word of a button")
+    caps = screen(node("app.skyvault.android:id/button1", "CREATE",
+                       "[600,1500][900,1620]", clazz="android.widget.Button",
+                       clickable="true"))
+    described = screen(node("", "", "[600,1500][900,1620]",
+                            clazz="android.widget.Button", clickable="true",
+                            desc="Create"))
+    invisible = screen(node("app.skyvault.android:id/button1", "Create", ""))
+    check("a button in capitals is the button",
+          harness.labelled(caps, "Create") is not None)
+    check("a button that only describes itself is found",
+          harness.labelled(described, "Create") is not None)
+    check("a node without bounds on the screen is not a button",
+          harness.labelled(invisible, "Create") is None)
+    check("another word is not accepted", harness.labelled(caps, "Cancel") is None)
 
 
 def test_api_assumptions() -> None:
@@ -354,6 +386,7 @@ def main() -> int:
     test_adb_resolution()
     test_typing()
     test_two_addresses()
+    test_a_button_says_itself_in_more_than_one_way()
     test_the_empty_drive_is_a_drive()
     test_the_descriptor_outlives_its_block()
     test_http_verbs()
