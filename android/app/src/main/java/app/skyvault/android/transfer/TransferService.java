@@ -180,7 +180,15 @@ public class TransferService extends Service {
         }
         if (!item.targetUri.isEmpty()) {
             try {
-                getContentResolver().delete(android.net.Uri.parse(item.targetUri), null, null);
+                android.net.Uri target = android.net.Uri.parse(item.targetUri);
+                if ("file".equals(target.getScheme())) {
+                    java.io.File file = new java.io.File(target.getPath());
+                    if (file.exists() && !file.delete()) {
+                        file.deleteOnExit();
+                    }
+                } else {
+                    getContentResolver().delete(target, null, null);
+                }
             } catch (RuntimeException ignored) {
                 // the file is already gone
             }
@@ -297,7 +305,7 @@ public class TransferService extends Service {
         MediaStoreTarget target;
         if (item.targetUri.isEmpty()) {
             target = MediaStoreTarget.create(this, item.name, item.mime, item.total);
-            item.targetUri = target.uri().toString();
+            item.targetUri = target.location();
             item.targetOffset = 0;
             store.save(item);
         } else {
