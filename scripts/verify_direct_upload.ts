@@ -114,7 +114,15 @@ async function main(): Promise<void> {
   console.log("PASS  the bytes that came back from telegram are identical");
 
   // Clean up: remove the document and the temporary channel.
-  await client.invoke(new Api.messages.DeleteMessages({ id: [result.messageId], revoke: true }));
+  await client.invoke(
+    new Api.channels.DeleteMessages({
+      channel: new Api.InputChannel({
+        channelId: BigInt(String(channel.id)),
+        accessHash: BigInt(String(channel.accessHash)),
+      }),
+      id: [result.messageId],
+    })
+  );
   await client.invoke(
     new Api.channels.DeleteChannel({
       channel: new Api.InputChannel({

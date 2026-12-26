@@ -68,10 +68,10 @@ export interface DirectUploadResult {
 /** Minimal shape of the Telegram client that this module needs. */
 export interface DirectClient {
   invoke<T>(request: unknown): Promise<T>;
+  /** The telegram library takes the file inside the parameter object. */
   sendFile(
     peer: unknown,
-    file: unknown,
-    options: Record<string, unknown>
+    params: Record<string, unknown>
   ): Promise<{ id: number }>;
   getEntity(peer: unknown): Promise<unknown>;
 }
@@ -190,7 +190,8 @@ export async function uploadDirect(
         })
       : new Api.InputFileBig({ id: fileId, parts: partCount, name });
 
-  const message = await client.sendFile(peer, input, {
+  const message = await client.sendFile(peer, {
+    file: input,
     caption,
     forceDocument: true,
     attributes: [new Api.DocumentAttributeFilename({ fileName: name })],
