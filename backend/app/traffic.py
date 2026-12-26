@@ -17,10 +17,15 @@ can be compared directly.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+#: more distinct routes than this are grouped into "other" - a scanner that
+#: hits a million random URLs must not blow up the report
+MAX_ROUTE_KEYS = 200
 
 
 class RouteStat:
@@ -59,7 +64,12 @@ class TrafficMeter:
             self._requests += 1
             stat = self._routes.get(route)
             if stat is None:
-                stat = self._routes[route] = RouteStat()
+                if len(self._routes) >= MAX_ROUTE_KEYS:
+                    # a flood of unknown URLs must not grow the report forever
+                    route = "other"
+                    stat = self._routes.get(route)
+                if stat is None:
+                    stat = self._routes[route] = RouteStat()
             stat.requests += 1
             stat.sent += sent
             stat.received += received
@@ -95,13 +105,59 @@ class TrafficMeter:
         return self._received
 
 
-def _route_key(scope: Scope) -> str:
-    """The route template (`/api/files/{file_id}/download`) of a request."""
-    route = scope.get("route")
-    path = getattr(route, "path", None)
-    if path:
-        return str(path)
-    return str(scope.get("path", "unknown"))
+def _template_to_regex(template: str) -> str:
+    """Turn an OpenAPI path template into a regular expression."""
+    out = ["^"]
+    for part in re.split(r"(\{[^}]+\})", template):
+        if not part:
+            continue
+        if part.startswith("{") and part.endswith("}"):
+            name = part[1:-1]
+            if ":" in name:
+                name, _, converter = name.partition(":")
+                out.append(".+" if converter == "path" else "[^/]+")
+            else:
+                out.append("[^/]+")
+        else:
+            out.append(re.escape(part))
+    out.append("$")
+    return "".join(out)
+
+
+class RouteMatcher:
+    """Maps a concrete request path onto the public route template.
+
+    FastAPI keeps the *original* route object in the scope, and its path
+    does not contain the prefix the router was mounted under (`/files`
+    instead of `/api/files`). The OpenAPI schema does contain the public
+    path, so it is used to recover the URL that the operator sees in the
+    access log - otherwise the report would name routes that do not exist.
+    """
+
+    def __init__(self) -> None:
+        self._patterns: list[tuple[re.Pattern[str], str]] = []
+        self._built = False
+
+    def build(self, app: Any) -> None:
+        """Read the route templates out of the OpenAPI schema (once)."""
+        templates: list[str] = []
+        try:
+            paths = app.openapi().get("paths", {}) or {}
+            templates = [str(template) for template in paths]
+        except Exception:  # noqa: BLE001 - the meter must never break a request
+            templates = []
+        # the longer template wins: /api/files/upload before /api/files/{file_id}
+        templates.sort(key=len, reverse=True)
+        self._patterns = [
+            (re.compile(_template_to_regex(template)), template) for template in templates
+        ]
+        self._built = True
+
+    def match(self, path: str) -> str | None:
+        for pattern, template in self._patterns:
+            if pattern.match(path):
+                return template
+        return None
 
 
 class TrafficMiddleware:
@@ -110,6 +166,24 @@ class TrafficMiddleware:
     def __init__(self, app: ASGIApp, meter: TrafficMeter) -> None:
         self.app = app
         self.meter = meter
+        self._matcher = RouteMatcher()
+
+    def _route_key(self, scope: Scope) -> str:
+        """The public route template (`/api/files/{file_id}/download`)."""
+        path = str(scope.get("path") or "")
+        if not self._matcher._built:
+            app = scope.get("app")
+            if app is not None:
+                self._matcher.build(app)
+        template = self._matcher.match(path) if path else None
+        if template:
+            return template
+        # not part of the API (the SPA, the docs, a 404) - keep the keys few
+        route = scope.get("route")
+        route_path = getattr(route, "path", None)
+        if route_path:
+            return str(route_path)
+        return "unmatched"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -135,4 +209,4 @@ class TrafficMiddleware:
         try:
             await self.app(scope, counting_receive, counting_send)
         finally:
-            await self.meter.record(_route_key(scope), sent, received)
+            await self.meter.record(self._route_key(scope), sent, received)
