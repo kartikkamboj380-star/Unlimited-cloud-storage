@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SkyVault</string>
+    <string name="tagline">Unlimited cloud storage on your own Telegram channel</string>
+
+    <string name="server">Server address</string>
+    <string name="email">E-mail</string>
+    <string name="password">Password</string>
+    <string name="sign_in">Sign in</string>
+    <string name="create_account">Create an account</string>
+    <string name="or">or</string>
+    <string name="login_failed">The sign in failed</string>
+    <string name="login_footer">Your Telegram credentials never reach the phone. The app only talks to your SkyVault server.</string>
+
+    <string name="files">Files</string>
+    <string name="shares">Links</string>
+    <string name="settings">Settings</string>
+    <string name="search">Search</string>
+    <string name="refresh">Refresh</string>
+    <string name="more">More</string>
+    <string name="upload">Upload</string>
+    <string name="download">Download</string>
+    <string name="share">Share link</string>
+    <string name="rename">Rename</string>
+    <string name="star">Star</string>
+    <string name="unstar">Remove the star</string>
+    <string name="trash">Move to the trash</string>
+    <string name="delete">Delete for good</string>
+    <string name="info">Details</string>
+    <string name="empty_folder">This folder is empty</string>
+    <string name="empty_shares">No public links yet</string>
+    <string name="search_hint">Search files</string>
+    <string name="direct_on">Direct: your own channel</string>
+    <string name="direct_off">Direct: not connected</string>
+    <string name="sign_out">Sign out</string>
+    <string name="account">Account</string>
+    <string name="usage">Storage</string>
+    <string name="wifi_only">Only on unmetered networks</string>
+    <string name="wifi_only_hint">Transfers wait for a Wi-Fi connection - that saves mobile data and the battery.</string>
+    <string name="server_address">Server address</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="create">Create</string>
+    <string name="copy">Copy</string>
+    <string name="close">Close</string>
+    <string name="expires_in">Expires after (days, 0 = never)</string>
+    <string name="password_optional">Password (optional)</string>
+    <string name="max_downloads">Maximum downloads (0 = unlimited)</string>
+    <string name="link_created">The public link is ready</string>
+    <string name="upload_queued">The upload was queued</string>
+    <string name="download_queued">The download was queued</string>
+    <string name="notification_channel">Transfers</string>
+</resources>

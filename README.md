@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/actions/workflows/ci.yml/badge.svg)](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/actions/workflows/ci.yml)
 [![Deploy & Verify](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/actions/workflows/deploy.yml/badge.svg)](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/actions/workflows/deploy.yml)
+[![Android](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/actions/workflows/android.yml/badge.svg)](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/actions/workflows/android.yml)
 
 ---
 
@@ -33,6 +34,7 @@ claimed — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 - 🔒 **Strong security** — argon2id passwords, JWT auth, single-use signed download tickets, rate limiting, login lockout, strict CSP + security headers, stored-XSS neutralization, sha256 integrity verification (client → server → Telegram → back).
 - 🔑 **Flexible sign-in** — email/password, **Google Sign-In** (OIDC, JWKS-verified) and **Telegram Login** (HMAC-verified widget) — each one optional and enabled by configuration.
 - 🎨 **Drive-class UX** — folders, drag & drop (incl. whole folders), live progress with speed, pause/resume, star, trash + restore, search, type filters, grid/list, dark mode, image/video/audio/PDF/text preview, PWA install.
+- 📱 **Native Android app** — a real app (not a web view), plain Java, **no dependency at all**, an APK of 121 kB, Android 7.0+ and tested on **Android 12**. Sign in, the drive, uploads through the system picker, downloads into *Downloads*, public links, transfers in a foreground service that survive an interruption — and the token encrypted in the **Android keystore**. [Download it from the releases](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/releases).
 - 🤝 **Sharing** — public links with optional password, expiry and download limits; revocable anytime.
 - 🔁 **Dedupe** — instant "already exists" skip via a memory-bounded client-side sha256.
 - 🛟 **Disaster recovery** — every document carries a metadata caption; the admin panel can rebuild the whole database from the channel alone.
@@ -88,6 +90,16 @@ npm run dev                # http://localhost:5173 (proxies /api to :8000)
 ```
 
 Without Telegram credentials the app starts in **mock storage mode** (`TELEGRAM_MOCK=1`), which behaves identically using a local folder — perfect for development and CI.
+
+### Install the Android app
+
+The signed package is an asset of [the release](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/releases) — `skyvault-1.1.0.apk` (123,638 bytes, Android 7.0 and newer):
+
+```bash
+adb install -r skyvault-1.1.0.apk        # or: open the APK on the phone and allow it
+```
+
+Then enter the address of your SkyVault server, your e-mail and your password. The app asks for **no permission on the storage**: it uploads through the picker of the system and downloads into *Downloads* through the media store. Everything about it — how it is built without Gradle, how it is tested on an Android 12 emulator, how the token is kept — is in [`android/README.md`](android/README.md).
 
 ### Generate a Telegram session string
 

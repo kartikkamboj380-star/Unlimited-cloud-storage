@@ -1,0 +1,471 @@
+name: Android
+
+# The pipeline of the native app:
+#
+#   1. build the package (APK) and the bundle (AAB) with the tools of the
+#      Android SDK - the app has no dependency, so the build is small
+#   2. run the app on a real Android 12 emulator against a real backend
+#      and prove that a file can be uploaded, downloaded and shared
+#   3. publish the package with the release of the version
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: 1.1.0
+
+jobs:
+  build:
+    name: Build the package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # the harness of the emulator is the part of the pipeline that can be
+      # wrong without any fault of the app - and an emulator job costs half an
+      # hour, so its logic is checked here, in seconds, before the emulator is
+      # ever started
+      - name: The harness of the emulator
+        run: |
+          set -o pipefail
+          python3 android/tools/test_harness.py 2>&1 | tee "$RUNNER_TEMP/harness.log" || {
+            echo "::error::the harness of the emulator did not pass"
+            echo "::error::$(grep -E 'FAIL|Error|error' "$RUNNER_TEMP/harness.log" | head -15 | tr '\n' '|')"
+            echo "::error::$(tail -20 "$RUNNER_TEMP/harness.log" | tr '\n' '|')"
+            exit 1
+          }
+
+      - name: Prepare the Android SDK
+        run: |
+          set -e
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          ls "${ANDROID_HOME}/build-tools" 2>/dev/null || true
+          ls "${ANDROID_HOME}/platforms" 2>/dev/null || true
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+          echo "::group::the SDK of the runner"
+          ls "${ANDROID_HOME}/build-tools" "${ANDROID_HOME}/platforms"
+          echo "::endgroup::"
+          if [ ! -d "${ANDROID_HOME}/platforms/android-34" ]; then
+            echo "::error::the platform android-34 is missing"
+            exit 1
+          fi
+
+      - name: Get bundletool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
+            https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar
+          echo "BUNDLETOOL=$RUNNER_TEMP/bundletool.jar" >> "$GITHUB_ENV"
+
+      - name: Build the APK and the AAB
+        env:
+          BUNDLETOOL: ${{ env.BUNDLETOOL }}
+          SKYVAULT_KEYSTORE_BASE64: ${{ secrets.SKYVAULT_KEYSTORE_BASE64 }}
+          SKYVAULT_KEY_PASSWORD: ${{ secrets.SKYVAULT_KEY_PASSWORD }}
+          SKYVAULT_KEY_ALIAS: ${{ secrets.SKYVAULT_KEY_ALIAS }}
+        run: |
+          set -o pipefail
+          android/build.sh --bundle 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            echo "::error::the build of the package failed"
+            echo "::error::$(grep -E 'error|Error|FAIL|not found|No such|cannot' "$RUNNER_TEMP/build.log" | head -25 | tr '\n' '|')"
+            echo "::error::$(tail -3 "$RUNNER_TEMP/build.log" | tr '\n' '|')"
+            exit 1
+          }
+
+      # the log of a job cannot always be read from outside the repository, but
+      # the annotations of it always can - so the size and the shape of what the
+      # build left behind are said where they can be found
+      - name: What the build left
+        run: |
+          echo "::notice::$(ls -l android/dist/ | tr -s ' ' | tr '\n' '|')"
+          for file in android/dist/*; do
+            echo "::notice::$file = $(stat -c %s "$file") bytes"
+          done
+
+      - name: Check the signature of the package
+        run: |
+          set -o pipefail
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs \
+            android/dist/skyvault-${{ env.VERSION }}.apk 2>&1 | tee "$RUNNER_TEMP/signature.log" || {
+            echo "::error::the signature of the package is not valid"
+            cat "$RUNNER_TEMP/signature.log" | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skyvault-package
+          path: android/dist/*
+          retention-days: 30
+
+  engines:
+    name: The transfer engines against a real backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the backend
+        run: pip install -r backend/requirements.txt
+
+      - name: Start the backend
+        env:
+          TELEGRAM_MOCK: "1"
+          DATA_DIR: ${{ runner.temp }}/skyvault-data
+        run: |
+          cd backend
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8099 \
+            > "$RUNNER_TEMP/backend.log" 2>&1 &
+          for attempt in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8099/api/auth/config > /dev/null; then
+              echo "the backend is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::the backend did not start"
+          tail -40 "$RUNNER_TEMP/backend.log"
+          exit 1
+
+      - name: Upload, interrupt, continue, download
+        run: |
+          set -o pipefail
+          mkdir -p build/classes
+          SOURCES=$(find android/app/src/main/java/app/skyvault/android/net \
+            android/app/src/main/java/app/skyvault/android/util \
+            android/app/src/main/java/app/skyvault/android/model \
+            android/app/src/main/java/app/skyvault/android/transfer \
+            -name '*.java' -not -name 'AndroidSegmentSource.java' \
+            -not -name 'MediaStoreTarget.java' -not -name 'TransferService.java' \
+            -not -name 'TransferStore.java')
+          javac -nowarn -d build/classes $SOURCES android/tools/JvmTransferTest.java \
+            2>&1 | tee "$RUNNER_TEMP/javac.log" || {
+            echo "::error::the sources of the app did not compile on the JVM"
+            echo "::error::$(grep -E 'error|symbol|location' "$RUNNER_TEMP/javac.log" | head -20 | tr '\n' '|')"
+            exit 1
+          }
+          java -cp build/classes app.skyvault.android.tools.JvmTransferTest \
+            http://127.0.0.1:8099 2>&1 | tee "$RUNNER_TEMP/engines.log" || {
+            echo "::error::the transfer engines did not pass"
+            echo "::error::$(grep -E '^   FAIL|Exception|CHECK' "$RUNNER_TEMP/engines.log" | head -20 | tr '\n' '|')"
+            echo "::error::$(tail -30 "$RUNNER_TEMP/engines.log" | tr '\n' '|')"
+            exit 1
+          }
+
+  emulator:
+    name: Android 12 emulator
+    runs-on: ubuntu-latest
+    needs: build
+    # the emulator with KVM boots in half a minute; a job that passes this
+    # limit is stuck and would hold a runner for an hour
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Every step of a job is a shell of its own: an `export PATH` made in one
+      # step is gone in the next one. The image of the runner has the SDK but it
+      # does **not** put `platform-tools` on the path, so `adb` is only found by
+      # the step that exports it - and the harness that runs the app died with
+      # "No such file or directory: 'adb'" while the emulator was already up.
+      # The tools are therefore published to every step of the job.
+      - name: The tools of the SDK on the path
+        run: |
+          set -e
+          echo "sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-unset}}"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            for guess in /usr/local/lib/android/sdk /opt/android-sdk "$HOME/Android/Sdk"; do
+              [ -d "$guess" ] && SDK="$guess" && break
+            done
+          fi
+          if [ ! -d "$SDK" ]; then
+            echo "::error::there is no Android SDK on the runner"
+            exit 1
+          fi
+          if [ ! -x "$SDK/platform-tools/adb" ]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platform-tools" > /dev/null 2>&1 || true
+          fi
+          if [ ! -x "$SDK/platform-tools/adb" ]; then
+            echo "::error::the platform-tools of the SDK have no adb"
+            exit 1
+          fi
+          {
+            echo "$SDK/platform-tools"
+            echo "$SDK/cmdline-tools/latest/bin"
+            echo "$SDK/emulator"
+          } >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ADB=$SDK/platform-tools/adb" >> "$GITHUB_ENV"
+          "$SDK/platform-tools/adb" version | head -2
+
+      - name: What the runner can do
+        run: |
+          echo "::error::kvm=$([ -e /dev/kvm ] && echo yes || echo no) cores=$(nproc) ram=$(free -g | awk 'NR==2 {print $2}')G"
+          echo "::error::groups=$(id -Gn)"
+          echo "::error::adb=$(command -v adb || echo MISSING)"
+
+      # The image of the runner has a /dev/kvm, but the "kvm" group of the
+      # machine holds no member - the emulator would then refuse to start with
+      # "This user doesn't have permissions to use KVM". The device is made
+      # usable for the user of the job.
+      - name: Give the job access to the KVM device
+        run: |
+          set -e
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          sudo chmod 666 /dev/kvm || true
+          ls -l /dev/kvm
+          echo "::error::groups=$(id -Gn)"
+
+      - name: Install the backend
+        run: pip install -r backend/requirements.txt
+
+      - name: Start the backend
+        env:
+          TELEGRAM_MOCK: "1"
+          DATA_DIR: ${{ runner.temp }}/skyvault-data
+        run: |
+          cd backend
+          nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 \
+            > "$RUNNER_TEMP/backend.log" 2>&1 &
+          for attempt in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8000/api/auth/config > /dev/null; then
+              echo "the backend is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::the backend did not start"
+          tail -40 "$RUNNER_TEMP/backend.log"
+          exit 1
+
+      - name: Build the package
+        run: android/build.sh
+
+      - name: Start the emulator
+        run: |
+          set -o pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          # the tools of the SDK are not always on the path of the runner
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo "::error::sdk=$ANDROID_HOME"
+          ls "$ANDROID_HOME" | tr '\n' ' '
+          echo ""
+          SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
+          AVDMANAGER="$(command -v avdmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager")"
+          EMULATOR="$(command -v emulator || echo "$ANDROID_HOME/emulator/emulator")"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "system-images;android-31;default;x86_64" > "$RUNNER_TEMP/sdk.log" 2>&1 || {
+            echo "::error::the system image could not be installed"
+            echo "::error::$(tail -20 "$RUNNER_TEMP/sdk.log" | tr '\n' '|')"
+            exit 1
+          }
+          echo no | "$AVDMANAGER" create avd -n skyvault \
+            -k "system-images;android-31;default;x86_64" -d pixel_5 --force > "$RUNNER_TEMP/avd.log" 2>&1 || {
+            echo "::error::the virtual device could not be created"
+            echo "::error::$(tail -20 "$RUNNER_TEMP/avd.log" | tr '\n' '|')"
+            exit 1
+          }
+          nohup "$EMULATOR" -avd skyvault \
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
+            -accel on -memory 2048 -cores 2 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          for attempt in $(seq 1 90); do
+            if "${ADB:-adb}" devices | grep -q "emulator-[0-9]*.*device"; then
+              break
+            fi
+            sleep 5
+          done
+          BOOTED=no
+          for attempt in $(seq 1 90); do
+            if [ "$("${ADB:-adb}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              BOOTED=yes
+              break
+            fi
+            sleep 10
+          done
+          echo "::error::booted=$BOOTED"
+          echo "::error::$(tail -25 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
+          if [ "$BOOTED" != "yes" ]; then
+            echo "::error::the emulator did not boot"
+            "${ADB:-adb}" devices || true
+            exit 1
+          fi
+          "${ADB:-adb}" shell settings put global window_animation_scale 0 || true
+          "${ADB:-adb}" shell settings put global transition_animation_scale 0 || true
+          "${ADB:-adb}" shell settings put global animator_duration_scale 0 || true
+          "${ADB:-adb}" shell input keyevent 82 || true
+
+      - name: Run the app on the emulator
+        run: |
+          set -o pipefail
+          APK="$(ls android/dist/skyvault-*.apk | head -1)"
+          echo "the package that is tested: $APK"
+          # the phone reaches the runner through 10.0.2.2; the test itself runs
+          # **on** the runner, where that address belongs to the emulator
+          ADB="${ADB:-$(command -v adb)}" python3 -u android/tools/emulator_test.py \
+            --apk "$APK" \
+            --server http://10.0.2.2:8000 \
+            --api http://127.0.0.1:8000 \
+            --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
+            echo "::error::the app did not pass the test on the emulator"
+            # the words of the failure first, on their own: an annotation of the
+            # runner is cut short, and the end of a log is the last thing that
+            # should be lost - python writes what it prints in blocks when its
+            # output is a pipe, so the line of the failure was not even in the
+            # last forty lines (hence the -u above)
+            REASON="$(awk '/^FAILED:/{found=1} found' "$RUNNER_TEMP/emulator.log" | head -c 4000 | tr '\n' '|')"
+            echo "::error::${REASON:-there is no FAILED line in the log of the harness}"
+            echo "::error::$(tail -25 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
+            "${ADB:-adb}" logcat -d -b crash -t 200 > "$RUNNER_TEMP/crash.txt" 2>/dev/null || true
+            exit 1
+          }
+
+      - name: The log of the emulator
+        if: always()
+        run: |
+          "${ADB:-adb}" logcat -d > "$RUNNER_TEMP/logcat.txt" 2>/dev/null || true
+          echo "::error::crashes=$("${ADB:-adb}" logcat -d -b crash 2>/dev/null | grep -c 'app.skyvault.android' || true)"
+
+      - name: Upload the log of the emulator
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyvault-emulator-log
+          path: ${{ runner.temp }}/emulator.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: skyvault-screenshots
+          path: android/build/screenshots
+          retention-days: 30
+
+  release:
+    name: Publish the release
+    runs-on: ubuntu-latest
+    needs: [build, engines, emulator]
+    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: skyvault-package
+          path: android/dist
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: skyvault-screenshots
+          path: android/build/screenshots
+
+      # the gate: a release without an installable package is the mistake that
+      # this version exists to correct, so the job says so instead of
+      # publishing an empty release
+      - name: The packages are here
+        run: |
+          set -e
+          ls -l android/dist/
+          if ! compgen -G "android/dist/*.apk" > /dev/null; then
+            echo "::error::there is no APK to publish"
+            exit 1
+          fi
+          if ! compgen -G "android/dist/*.aab" > /dev/null; then
+            echo "::warning::there is no AAB in the artifacts of the build"
+          fi
+
+      - name: The screens of the app
+        run: |
+          set -e
+          if compgen -G "android/build/screenshots/*.png" > /dev/null; then
+            cd android/build/screenshots
+            zip -q "$GITHUB_WORKSPACE/skyvault-screenshots.zip" *.png
+            ls -l "$GITHUB_WORKSPACE/skyvault-screenshots.zip"
+          else
+            echo "::warning::the emulator job left no screenshots"
+          fi
+
+      - name: Publish the packages with the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "the release $TAG does not exist yet - it is made now"
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "SkyVault $TAG - the native Android app" \
+              --notes-file android/RELEASE-1.1.0.md \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release upload "$TAG" android/dist/* \
+            --clobber --repo "$GITHUB_REPOSITORY"
+          if [ -f skyvault-screenshots.zip ]; then
+            gh release upload "$TAG" skyvault-screenshots.zip \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          fi
+          echo "::group::what the release has"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | "\(.name)  \(.sizeInBytes) bytes  \(.downloadUrl)"'
+          echo "::endgroup::"
+

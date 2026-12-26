@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the brand of SkyVault (the web app uses the same indigo) -->
+    <color name="brand">#4A50E2</color>
+    <color name="brand_dark">#3438C4</color>
+    <color name="brand_light">#EEF0FE</color>
+    <color name="on_brand">#FFFFFF</color>
+
+    <color name="background">#F6F7FB</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_alt">#F1F2F8</color>
+    <color name="divider">#E3E5EF</color>
+
+    <color name="text_primary">#171A2B</color>
+    <color name="text_secondary">#6B7089</color>
+    <color name="text_tertiary">#9AA0B5</color>
+
+    <color name="success">#1F9D63</color>
+    <color name="warning">#C77700</color>
+    <color name="danger">#D33C3C</color>
+
+    <color name="icon_folder">#E0A32E</color>
+    <color name="icon_image">#3E9E5F</color>
+    <color name="icon_video">#D0567B</color>
+    <color name="icon_audio">#8E5BD0</color>
+    <color name="icon_pdf">#D0453B</color>
+    <color name="icon_text">#4B7BE0</color>
+    <color name="icon_file">#7A8099</color>
+</resources>

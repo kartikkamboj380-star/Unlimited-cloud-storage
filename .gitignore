@@ -37,3 +37,12 @@ node_modules/
 
 # the deployment private key never leaves the host
 deploy/keys/
+
+# Android (the build of the app)
+android/build/
+android/dist/
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+.build-probe/
