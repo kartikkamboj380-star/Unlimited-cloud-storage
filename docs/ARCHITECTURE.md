@@ -112,6 +112,20 @@ handle on the first `close()` silently drops every document after the first
 one - which is exactly what the first implementation did, until the
 end-to-end proof against the real Telegram account caught it.
 
+**A direct download can be continued.** The bytes are written into the
+origin private file system (OPFS) of the browser - a disk backed storage
+that belongs to the origin and survives a reload of the page and a restart
+of the browser. Every document has a fixed offset in the file (the sizes of
+the catalogue add up), so a document that is already there is simply
+skipped. After every document a small progress record (which documents are
+on the device, how many bytes, and a *fingerprint* of the plan) is written
+into `localStorage`. When the download is started again, the plan is
+compared with the fingerprint: if the file changed in the meantime the
+stale bytes are dropped and the download starts over, otherwise only the
+missing documents are pulled out of Telegram. When the last document has
+arrived, the file is handed to the user from the staging area - it never
+has to fit into the memory of the tab.
+
 ## Download pipeline (speed + correctness)
 
 1. Range-aware HTTP endpoint (single-range 206s; `Accept-Ranges: bytes`) enables video seeking and resumable managers.
