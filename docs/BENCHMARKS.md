@@ -150,7 +150,31 @@ is available.
 
 ---
 
-## 6. Reproducing everything
+## 6. The proofs against the real Telegram account
+
+The byte counts above are a property of the protocol; the proofs are what
+shows that the whole path really works against Telegram. The deploy workflow
+(`Build, Deploy & Verify`) runs them with the secrets of the repository:
+
+| Proof | What it shows |
+| --- | --- |
+| `Telegram session structure` | the storage account is logged in, the channel is reachable and the session can be rebuilt |
+| `Direct phone-to-Telegram upload (no backend relay)` | the device posts the documents into the private channel over MTProto and the server registers them — the file bytes never pass through the server |
+| `Direct Telegram-to-phone download (no backend relay)` | the device pulls the documents out of the channel again, **every byte** is compared with the announced size and the SHA-256 of the catalogue is verified |
+| `Verify deployment (real Telegram E2E)` | the whole application against the real account: upload → sha256-verified download → range request → resumable upload → resume after an interruption → isolation between two accounts → share link → cleanup |
+| `Publish encrypted deployment payload` | the payload that goes to a host is encrypted with RSA-OAEP — the repository only ever contains ciphertext |
+| `Verify the public deployment` | the deployed instance answers |
+
+The direct download proof caught a real defect that no unit test could have
+found: the telegram library closes its writer target after **every
+document**, so the first implementation silently dropped every document
+after the first one. The proof compares the received bytes with the
+announced size of the file — which is why it failed with
+`1048835 of 3146505 bytes arrived` and now passes.
+
+---
+
+## 7. Reproducing everything
 
 | What | Command |
 | --- | --- |

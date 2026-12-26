@@ -27,7 +27,7 @@ claimed — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 - 🌐 **Multi-user web app** — open it on any device, no install. Every account's files are **completely isolated**: every file, folder, share and upload session is ACL-checked server-side and Telegram message ids never leave the backend.
 - ⚡ **Streaming by design** — the server forwards every byte to Telegram **block by block** (512 KiB per MTProto request, 8 parallel connections). It never writes the file to disk and never holds more than a few megabytes in RAM.
-- ⬇️ **Direct download** — a file that lives in *your* private channel is pulled by your device straight out of Telegram. The server answers with ~220 bytes of JSON. It streams into a file on disk (File System Access API), verifies the SHA-256, shows the progress and falls back to the relayed download if anything goes wrong.
+- ⬇️ **Direct download** — a file that lives in *your* private channel is pulled by your device straight out of Telegram. The server answers with ~220 bytes of JSON. It streams into the staging area of the browser (disk backed, resumable across a reload or a restart), verifies the SHA-256, shows the progress and falls back to the relayed download if anything goes wrong.
 - 🔁 **Resumable uploads** — the browser slices the file into segments; every segment is checksum-verified and retried independently. If the connection drops, the upload continues **exactly where it stopped** (the session survives a page reload and even a server restart).
 - 🧩 **Real chunking** — 100 GB files work on free Telegram accounts (2 GB/document MTProto limit) with zero user-visible complexity.
 - 🔒 **Strong security** — argon2id passwords, JWT auth, single-use signed download tickets, rate limiting, login lockout, strict CSP + security headers, stored-XSS neutralization, sha256 integrity verification (client → server → Telegram → back).
@@ -141,6 +141,12 @@ device  ◀──catalogue──  application server      (~220 bytes of JSON)
    with the catalogue entry only. The device pulls the documents out of
    Telegram itself — into a file on disk when the browser supports it,
    otherwise into a bounded memory buffer — and verifies the SHA-256.
+6. **The download can be continued.** The bytes land in the origin private
+   file system of the browser (disk backed, survives a reload of the page
+   and a restart of the browser), every document has a fixed offset in the
+   file and a small progress record remembers what has already arrived. If
+   the file changed in the meantime, the record is dropped and the download
+   starts over — stale bytes never end up in a file.
 
 **Measured** (same file, same server):
 
@@ -194,7 +200,7 @@ open **`/api/docs`** (interactive OpenAPI/Swagger).
 
 | Workflow | What it does |
 | --- | --- |
-| **CI** (`ci.yml`) | ruff lint · **123 pytest tests** · frontend build + **14 vitest tests** · type-check of the verification scripts · Docker image build · in-container smoke test and the **41-check end-to-end suite** (mock storage) · multi-chunk test with a 4 MiB part size · **bandwidth benchmark** (the direct path must stay below 4 KiB and save more than 99 %) |
+| **CI** (`ci.yml`) | ruff lint · **138 pytest tests** · frontend build + **22 vitest tests** · type-check of the verification scripts · Docker image build · in-container smoke test and the **41-check end-to-end suite** (mock storage) · multi-chunk test with a 4 MiB part size · **bandwidth benchmark** (the direct path must stay below 4 KiB and save more than 99 %) |
 | **Deploy & Verify** (`deploy.yml`) | builds & publishes `ghcr.io/<owner>/<repo>:latest` → **pulls the published image and runs a real end-to-end verification against Telegram with your secrets** (multi-chunk upload → sha256-verified download → range → resumable upload → resume-after-interruption → isolation → share → cleanup) → **uploads a file straight into Telegram without the server (direct upload proof)** → **pulls a file straight out of Telegram into the device (direct download proof)** → **bandwidth benchmark against the real storage** → publishes an **encrypted** deployment payload → checks that the public deployment answers · optional SSH deploy when `SSH_HOST`/`SSH_USER`/`SSH_KEY` secrets are added |
 
 Secrets are used only as container environment variables and are never logged or echoed. The deployment payload that is transferred to a host is encrypted with RSA-OAEP for the host's public key — the repository only ever contains ciphertext.
