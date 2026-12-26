@@ -20,6 +20,12 @@ services:
         generateValue: true
       - key: REGISTRATION_ENABLED
         value: "true"
+      - key: MAX_FILE_SIZE_GB
+        value: "100"
+      - key: PART_SIZE_MB
+        value: "512"
+      - key: SEGMENT_SIZE_MB
+        value: "32"
       - key: SERVE_FRONTEND
         value: "1"
     disk:

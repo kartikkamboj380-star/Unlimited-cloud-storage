@@ -7,6 +7,12 @@
 - A Telethon **string session** for the storage account (see README for the generator snippet).
 - The channel id like `-1006019000945` (from Telegram's chat link `https://t.me/c/6019000945/...`).
 
+Optional, for the extra sign-in buttons:
+
+- A Google OAuth client id (web application) → `GOOGLE_CLIENT_ID`.
+- A bot token + bot name from [@BotFather](https://t.me/BotFather) → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_NAME`
+  (the domain must be registered with the bot for the Telegram widget to work).
+
 ## 2. Deploy with Docker Compose (any VPS)
 
 ```bash
@@ -30,8 +36,21 @@ docker compose pull && docker compose up -d
 The `Deploy & Verify` workflow runs on every push to `main`:
 
 1. Builds the multi-stage image and pushes `ghcr.io/kartikkamboj380-star/unlimited-cloud-storage:latest` (uses the built-in `GITHUB_TOKEN`; no extra secrets needed).
-2. **Verifies the actual deployment**: pulls that exact published image, boots it with your `TELEGRAM_*` secrets, waits for a healthy `/api/health` (real Telegram connection), then performs a full round trip — register → multi-chunk upload → sha256-verified download → range request → public share → cleanup. The job fails (red ❌) if the real deployment is broken.
-3. **Optional SSH deploy**: add repository secrets `SSH_HOST`, `SSH_USER`, `SSH_KEY` (and optionally `SSH_PORT`) pointing to a Linux server with Docker + the `~/skyvault` compose directory, and step 3 will pull and restart the container on your server automatically.
+2. **Verifies the actual deployment**: pulls that exact published image, boots it with your `TELEGRAM_*` secrets, waits for a healthy `/api/health` (real Telegram connection), then performs a full round trip — register → upload → sha256-verified download → range request → **resumable upload** → **resume after an interruption** → **multi-user isolation** → public share → cleanup. The job fails (red ❌) if the real deployment is broken. A second container with a 4 MiB part size verifies that a file which spans several Telegram documents is reconstructed correctly.
+3. **Publishes an encrypted deployment payload**: the four Telegram secrets (plus optional provider settings) are encrypted with RSA-OAEP for the public key in `deploy/deploy_public_key.pem` and pushed to the `deploy-payload` branch as ciphertext. Only a host holding the matching private key can read it — the repository never contains a secret in clear.
+4. **Checks the public deployment**: the `PUBLIC_DEPLOY_URL` repository variable is fetched from the outside world and the workflow fails if the app does not answer.
+5. **Optional SSH deploy**: add repository secrets `SSH_HOST`, `SSH_USER`, `SSH_KEY` (and optionally `SSH_PORT`) pointing to a Linux server with Docker + the `~/skyvault` compose directory, and step 5 will pull and restart the container on your server automatically.
+
+### Running the app on a host that pulls the encrypted payload
+
+```bash
+# on the host (once): fetch + decrypt the payload
+python3 scripts/deploy/receive_payload.py --repo <owner>/<repo> --out ~/.skyvault/app.env
+# start (and keep) the app
+bash scripts/deploy/run_server.sh
+```
+
+The payload file is written with mode `0600`; the process reads it and never prints it.
 
 ## 4. One-click platform deploys
 
@@ -43,20 +62,30 @@ The `Deploy & Verify` workflow runs on every push to `main`:
 `scripts/verify_deployment.py` runs a full user journey against a running
 deployment and checks the data that comes back out of Telegram (md5 + sha256 of
 every downloaded byte range, range requests, download tickets, duplicate
-detection, interrupted uploads, multi-user isolation, share links, cleanup):
+detection, interrupted uploads, resumable uploads and resuming, multi-user
+isolation, share links, cleanup):
 
 ```bash
 python3 scripts/verify_deployment.py --base-url https://your-domain --expect-telegram
 ```
 
-It prints one `PASS`/`FAIL` line per check and exits non-zero if anything
-failed. The same script runs automatically in CI against the container image
-(mock storage) and in the *Deploy & Verify* workflow against the real channel.
+Stress test with a multi gigabyte file (this really uploads and downloads it):
 
-## 6. Post-deploy checklist
+```bash
+python3 scripts/verify_deployment.py --base-url https://your-domain --expect-telegram --giant-size-mb 10240
+```
 
-- [ ] `GET /api/health` returns `"status":"ok"` and `"mode":"telegram"`.
-- [ ] First registered user becomes admin (subsequent users are members; disable open registration with `REGISTRATION_ENABLED=false` if you want an invite-only instance).
-- [ ] Upload a small file and confirm it appears in the Telegram channel as a document.
-- [ ] Set a strong `JWT_SECRET` (leave empty only for throwaway installs; it is auto-generated and persisted otherwise).
-- [ ] Put the app behind HTTPS (Caddy/Render/Fly handle TLS).
+The same script runs in CI — the `Deploy & Verify` workflow accepts a
+`giant_size_mb` input (`workflow_dispatch`) for the 10 GiB round trip.
+
+## 6. Operating the app
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/health` | liveness + storage state (used by the platform health checks) |
+| `GET /api/metrics` | Prometheus-style counters (users, files, bytes, shares, pending uploads) |
+| `GET /api/docs` | interactive OpenAPI documentation |
+| `POST /api/admin/rebuild` | rebuild the database from the channel captions (disaster recovery) |
+
+Housekeeping runs hourly: trashed files are purged after `TRASH_RETENTION_DAYS`
+and abandoned upload sessions are dropped after 72 hours.

@@ -3,14 +3,23 @@ name: Build, Deploy & Verify
 # Production pipeline:
 # 1. Build & publish the Docker image to GHCR (ghcr.io/<owner>/<repo>)
 # 2. Pull the published image and run a REAL end-to-end verification with the
-#    actual Telegram credentials (upload -> download -> verify -> cleanup)
-# 3. Optional SSH deploy to your own server when SSH_HOST/SSH_USER/SSH_KEY
+#    actual Telegram credentials (upload -> download -> verify -> resume ->
+#    isolation -> share -> cleanup) plus a multi chunk test
+# 3. Publish an encrypted deployment payload (the secrets are encrypted for the
+#    deployment host - they are never written to a log or to a branch in clear)
+# 4. Verify that the public deployment answers from the outside
+# 5. Optional SSH deploy to your own server when SSH_HOST/SSH_USER/SSH_KEY
 #    secrets are configured.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      giant_size_mb:
+        description: "Optional stress test size in MiB (0 = disabled, e.g. 10240 for 10 GiB)"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -130,11 +139,12 @@ jobs:
       - name: End-to-end verification against real Telegram storage
         run: |
           set +e
-          python3 scripts/verify_deployment.py --base-url http://localhost:8000 --expect-telegram --large-size-mb 12 > e2e.log 2>&1
+          python3 scripts/verify_deployment.py --base-url http://localhost:8000 --expect-telegram --large-size-mb 12 \
+            --giant-size-mb "${{ github.event.inputs.giant_size_mb || 0 }}" > e2e.log 2>&1
           RC=$?
           cat e2e.log
           cat e2e.log >> "$GITHUB_STEP_SUMMARY"
-          SUMMARY=$(grep -E "checks passed|^FAILED" e2e.log | tr '\n' ' ' | head -c 900)
+          SUMMARY=$(grep -E "checks passed|^FAILED|upload speed|download speed" e2e.log | tr '\n' ' ' | head -c 1200)
           if [ "$RC" -ne 0 ]; then
             echo "::error title=E2E verification failed::${SUMMARY}"
             echo "::error title=E2E output::$(tail -25 e2e.log | tr '\n' '|' | head -c 1800)"
@@ -146,9 +156,100 @@ jobs:
           fi
           echo "::error title=E2E verification passed::${SUMMARY}"
 
+      - name: Multi chunk verification against real Telegram storage
+        run: |
+          set +e
+          docker rm -f skyvault-chunks > /dev/null 2>&1 || true
+          docker run -d --name skyvault-chunks -p 8001:8000 \
+            -e TELEGRAM_API_ID="${{ secrets.TELEGRAM_API_ID }}" \
+            -e TELEGRAM_API_HASH="${{ secrets.TELEGRAM_API_HASH }}" \
+            -e TELEGRAM_SESSION="${{ secrets.TELEGRAM_SESSION }}" \
+            -e TELEGRAM_CHANNEL_ID="${{ secrets.TELEGRAM_CHANNEL_ID }}" \
+            -e JWT_SECRET=$(openssl rand -hex 32) \
+            -e PART_SIZE_MB=4 \
+            -e SEGMENT_SIZE_MB=1 \
+            "${{ needs.publish-image.outputs.image }}"
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8001/api/health | grep -q '"status":"ok"'; then break; fi
+            sleep 3
+          done
+          python3 scripts/verify_deployment.py --base-url http://localhost:8001 --expect-telegram --large-size-mb 12 > chunks.log 2>&1
+          RC=$?
+          cat chunks.log
+          cat chunks.log >> "$GITHUB_STEP_SUMMARY"
+          docker rm -f skyvault-chunks > /dev/null 2>&1 || true
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=Multi chunk verification failed::$(grep -E '^FAILED' chunks.log | head -c 900)"
+            exit 1
+          fi
+          echo "::error title=Multi chunk verification passed::$(grep -E 'checks passed|parts=' chunks.log | tr '\n' ' ' | head -c 900)"
+
       - name: Stop verification container
         if: always()
         run: docker rm -f skyvault-verify || true
+
+  publish-payload:
+    name: Publish encrypted deployment payload
+    runs-on: ubuntu-latest
+    needs: verify-deployment
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install "PyJWT[crypto]>=2.9"
+      - name: Encrypt the deployment secrets
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_NAME: ${{ secrets.TELEGRAM_BOT_NAME }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          REGISTRATION_ENABLED: ${{ vars.REGISTRATION_ENABLED || 'true' }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+        run: |
+          python3 scripts/deploy/encrypt_payload.py \
+            --public-key deploy/deploy_public_key.pem --out payload.b64
+          # the payload is ciphertext - it can only be read by the deployment host
+          head -c 64 payload.b64; echo " ...(truncated)"
+
+      - name: Publish the ciphertext to the deploy-payload branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/deploy/publish_payload.py \
+            --repo "${{ github.repository }}" --branch deploy-payload \
+            --file deploy/payload.b64 --payload payload.b64
+
+  verify-public:
+    name: Verify the public deployment
+    runs-on: ubuntu-latest
+    needs: publish-payload
+    steps:
+      - name: Check the public endpoint
+        env:
+          DEPLOY_URL: ${{ vars.PUBLIC_DEPLOY_URL }}
+        run: |
+          if [ -z "$DEPLOY_URL" ]; then
+            echo "PUBLIC_DEPLOY_URL is not configured - skipping the public check"
+            exit 0
+          fi
+          for i in $(seq 1 20); do
+            BODY=$(curl -s --max-time 20 "$DEPLOY_URL/api/health" || true)
+            echo "$BODY"
+            if echo "$BODY" | grep -q '"status":"ok"'; then
+              echo "::error title=Public deployment is live::${DEPLOY_URL}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error title=Public deployment unreachable::${DEPLOY_URL}"
+          exit 1
 
   deploy-ssh:
     name: Deploy to server (optional)
