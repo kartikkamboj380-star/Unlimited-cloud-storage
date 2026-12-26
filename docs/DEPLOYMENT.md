@@ -37,8 +37,8 @@ The `Deploy & Verify` workflow runs on every push to `main`:
 
 1. Builds the multi-stage image and pushes `ghcr.io/kartikkamboj380-star/unlimited-cloud-storage:latest` (uses the built-in `GITHUB_TOKEN`; no extra secrets needed).
 2. **Verifies the actual deployment**: pulls that exact published image, boots it with your `TELEGRAM_*` secrets, waits for a healthy `/api/health` (real Telegram connection), then performs a full round trip — register → upload → sha256-verified download → range request → **resumable upload** → **resume after an interruption** → **multi-user isolation** → public share → cleanup. The job fails (red ❌) if the real deployment is broken. A second container with a 4 MiB part size verifies that a file which spans several Telegram documents is reconstructed correctly.
-3. **Publishes an encrypted deployment payload**: the four Telegram secrets (plus optional provider settings) are encrypted with RSA-OAEP for the public key in `deploy/deploy_public_key.pem` and pushed to the `deploy-payload` branch as ciphertext. Only a host holding the matching private key can read it — the repository never contains a secret in clear.
-4. **Checks the public deployment**: the `PUBLIC_DEPLOY_URL` repository variable is fetched from the outside world and the workflow fails if the app does not answer.
+3. **Publishes an encrypted deployment payload**: the four Telegram secrets (plus optional provider settings) are encrypted for the public key in `deploy/deploy_public_key.pem` (hybrid: a random AES-256-GCM key, wrapped with RSA-OAEP) and pushed to the `deploy-payload` branch as ciphertext. Only a host holding the matching private key can read it — the repository never contains a secret in clear.
+4. **Checks the public deployment**: the `PUBLIC_DEPLOY_URL` repository variable is fetched from the outside world and the workflow fails if the app does not answer. Without that variable the check is skipped; a URL can also be passed per run with the `public_url` input (a comma separated list of candidates is accepted) and the number of polls with `public_retries`.
 5. **Optional SSH deploy**: add repository secrets `SSH_HOST`, `SSH_USER`, `SSH_KEY` (and optionally `SSH_PORT`) pointing to a Linux server with Docker + the `~/skyvault` compose directory, and step 5 will pull and restart the container on your server automatically.
 
 ### Running the app on a host that pulls the encrypted payload
@@ -51,6 +51,32 @@ bash scripts/deploy/run_server.sh
 ```
 
 The payload file is written with mode `0600`; the process reads it and never prints it.
+
+### The deployment key pair
+
+The host key lives in `~/.skyvault/deploy_private.pem` (mode `0600`), the matching
+public key is committed as `deploy/deploy_public_key.pem`. The private key is
+never in the repository (`deploy/keys/` and `*.pem` are git-ignored).
+
+If the private key is lost the payload cannot be read any more — rotate the
+pair and let the workflow publish a new payload:
+
+```bash
+# 1. a new pair (4096 bit RSA)
+python3 scripts/deploy/rotate_key.py
+
+# 2. copy the private key to the host
+install -d -m 700 ~/.skyvault
+install -m 600 deploy/keys/deploy_private.pem ~/.skyvault/deploy_private.pem
+
+# 3. commit the new public key and push -> the workflow publishes a new payload
+git add deploy/deploy_public_key.pem
+git commit -m "chore(deploy): rotate the deployment key pair"
+git push
+
+# 4. on the host: fetch + decrypt the new payload again
+python3 scripts/deploy/receive_payload.py --repo <owner>/<repo>
+```
 
 ## 4. One-click platform deploys
 
