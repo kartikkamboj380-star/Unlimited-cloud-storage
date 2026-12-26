@@ -124,6 +124,7 @@ device  ◀──catalogue──  application server  (a few hundred bytes of JS
 | Telegram rate limits (FloodWait) | the uploader sleeps and retries instead of failing |
 | The database is lost | `POST /api/admin/rebuild` reconstructs it from the captions in the channel |
 | A download is interrupted | the browser's range requests resume the file where it stopped |
+| A **direct** download is interrupted | the bytes that already arrived stay on the device (the staging area of the browser), the next attempt continues with the missing documents — a reload of the page or a restart of the browser does not throw them away |
 | A file is deleted | the documents are removed from the channel and the quota is released |
 
 ---
@@ -138,6 +139,9 @@ See [`SECURITY.md`](../SECURITY.md) for the full model. In short:
 * single-use, signed, short-lived download tickets
 * strict CSP (`script-src 'self'`), `nosniff`, HSTS, `Permissions-Policy`,
   `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`
+* the Telegram login broker (the direct mode) is rate limited per user
+* the Telegram session of the user stays in the `sessionStorage` of the tab
+  unless the user asks the device to remember it
 * uploads of `text/html` and `image/svg+xml` are neutralised when they are
   served inline, everything else is served as an attachment
 * the Telegram credentials, the JWT secret and the sessions never reach a

@@ -3,7 +3,8 @@
 ## Components
 
 ```
-frontend/        React 18 + Vite + TS + Tailwind SPA (~77 KB gzip)
+frontend/        React 18 + Vite + TS + Tailwind SPA (~96 KB gzip for the
+                 first paint; the telegram library is loaded on demand)
 backend/app/     FastAPI application (single async process)
   main.py        app assembly, security headers, static SPA, maintenance loop, metrics
   config.py      pydantic-settings (env-driven, 12-factor)
