@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { useStore } from "./store";
 import Toasts from "./components/Toasts";
+import UploadPanel from "./components/UploadPanel";
 import Layout from "./components/Layout";
 import Drive from "./pages/Drive";
 import Login from "./pages/Login";
@@ -84,6 +85,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <Toasts />
+      <UploadPanel />
     </BrowserRouter>
   );
 }

@@ -1,0 +1,17 @@
+{
+  "name": "skyvault-verification",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end verification scripts that talk to the real services.",
+  "scripts": {
+    "verify:direct": "tsx scripts/verify_direct_upload.ts"
+  },
+  "dependencies": {
+    "big-integer": "^1.6.51",
+    "teleproto": "^1.237.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}
