@@ -21,6 +21,8 @@ data/
 .env
 .env.local
 *.pem
+# ... but the public deployment key is safe to publish (the private key never is)
+!deploy/deploy_public_key.pem
 
 # OS / editors
 .DS_Store
