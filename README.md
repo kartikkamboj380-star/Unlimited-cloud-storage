@@ -37,7 +37,7 @@ claimed — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 - 🔁 **Dedupe** — instant "already exists" skip via a memory-bounded client-side sha256.
 - 🛟 **Disaster recovery** — every document carries a metadata caption; the admin panel can rebuild the whole database from the channel alone.
 - 📊 **You can see what it costs** — `GET /api/admin/traffic` reports the bytes the server really moved, per route.
-- 🪶 **Extremely lightweight** — ~77 KB gzipped frontend, single Python process, SQLite (WAL) storage. Runs comfortably on a 1 GB VPS.
+- 🪶 **Extremely lightweight** — ~96 KB gzipped for the first paint (90 KB JS + 6 KB CSS), single Python process, SQLite (WAL) storage. The Telegram library (~460 KB gzipped) is only fetched when the direct mode is used. Runs comfortably on a 1 GB VPS.
 
 ## Quick start
 
@@ -159,7 +159,7 @@ device  ◀──catalogue──  application server      (~220 bytes of JSON)
 ## Architecture
 
 ```
-Browser (SPA, ~77 KB gz)
+Browser (SPA, ~96 KB gz for the first paint)
    │  segmented, resumable upload (XHR per segment, no local buffering)
    │  ── or ── direct: MTProto over WebSocket, device ↔ Telegram
    ▼
