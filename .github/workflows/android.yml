@@ -202,22 +202,36 @@ jobs:
           set -o pipefail
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          sdkmanager "platform-tools" "system-images;android-31;default;x86_64" > "$RUNNER_TEMP/sdk.log" 2>&1 || {
+          # the tools of the SDK are not always on the path of the runner
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo "::error::sdk=$ANDROID_HOME"
+          ls "$ANDROID_HOME" | tr '\n' ' '
+          echo ""
+          SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
+          AVDMANAGER="$(command -v avdmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager")"
+          EMULATOR="$(command -v emulator || echo "$ANDROID_HOME/emulator/emulator")"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "system-images;android-31;default;x86_64" > "$RUNNER_TEMP/sdk.log" 2>&1 || {
             echo "::error::the system image could not be installed"
             echo "::error::$(tail -20 "$RUNNER_TEMP/sdk.log" | tr '\n' '|')"
             exit 1
           }
-          echo no | avdmanager create avd -n skyvault \
+          echo no | "$AVDMANAGER" create avd -n skyvault \
             -k "system-images;android-31;default;x86_64" -d pixel_5 --force > "$RUNNER_TEMP/avd.log" 2>&1 || {
             echo "::error::the virtual device could not be created"
             echo "::error::$(tail -20 "$RUNNER_TEMP/avd.log" | tr '\n' '|')"
             exit 1
           }
-          nohup emulator -avd skyvault \
+          nohup "$EMULATOR" -avd skyvault \
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
             -accel on -memory 2048 -cores 2 \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          adb wait-for-device
+          for attempt in $(seq 1 90); do
+            if adb devices | grep -q "emulator-[0-9]*.*device"; then
+              break
+            fi
+            sleep 5
+          done
           BOOTED=no
           for attempt in $(seq 1 90); do
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
@@ -230,6 +244,7 @@ jobs:
           echo "::error::$(tail -25 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
           if [ "$BOOTED" != "yes" ]; then
             echo "::error::the emulator did not boot"
+            adb devices || true
             exit 1
           fi
           adb shell settings put global window_animation_scale 0 || true
