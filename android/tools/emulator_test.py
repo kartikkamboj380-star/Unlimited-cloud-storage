@@ -418,6 +418,39 @@ class Test:
             time.sleep(0.6)
         raise RuntimeError(f"nothing was typed into {rid}")
 
+    def start(self) -> None:
+        """Puts the app on its first screen, whatever it was doing before.
+
+        Starting the launcher on top of itself stacks the screens of the app,
+        and the back key then wanders. The process is stopped first, so what
+        follows is one known state: the sign in when nobody is signed in, the
+        drive when somebody is.
+        """
+        self.adb.shell(f"am force-stop {PACKAGE}")
+        time.sleep(1)
+        self.adb.shell(
+            f"am start -W -n {PACKAGE}/.MainActivity --es server {self.server}")
+        time.sleep(3)
+
+    def where(self) -> str:
+        """The screen the app is on, in the words of the app itself."""
+        nodes = dump(self.adb)
+        if not nodes:
+            return "(the screen could not be dumped)"
+        for name, rid in (("the drive", "list"), ("the sign in", "signIn"),
+                          ("the account", "accountEmail"), ("the transfers", "transferText"),
+                          ("the empty drive", "emptyText")):
+            if find(nodes, rid=rid) is not None:
+                return name
+        return "something else: " + screen_summary(nodes)
+
+    def what_went_wrong(self) -> str:
+        """The last words of the app in the log of the phone."""
+        answer = self.adb.shell(f"logcat -d -s SkyVault:W ActivityManager:I | tail -30")
+        lines = [line for line in answer.splitlines()
+                 if "SkyVault" in line or "Exception" in line][-12:]
+        return "\n".join(lines) if lines else "(nothing in the log of the app)"
+
     def fill_login(self) -> None:
         """Fills the screen of the sign in, with the keyboard out of the way.
 
@@ -430,18 +463,20 @@ class Test:
         read back before it is believed.
         """
         for attempt in range(3):
-            self.adb.shell(
-                f"am start -W -n {PACKAGE}/.MainActivity --es server {self.server}")
-            time.sleep(2)
-            if wait_for(self.adb, timeout=40, rid="signIn") is None:
+            self.start()
+            if find(dump(self.adb), rid="list") is not None:
+                return False  # somebody is signed in already
+            if wait_for(self.adb, timeout=25, rid="signIn") is None:
+                print(f"  the app is on {self.where()}")
                 continue
             self.type_text("email", EMAIL)
             self.type_text("password", PASSWORD)
             self.adb.shell("input keyevent KEYCODE_BACK")
             time.sleep(1.2)
             if wait_for(self.adb, timeout=12, rid="email") is not None:
-                return
-        raise RuntimeError("the screen of the sign in could not be filled")
+                return True
+        raise RuntimeError("the screen of the sign in could not be filled - the app is on "
+                           + self.where())
 
     def hide_keyboard(self) -> None:
         """Closes the keyboard, without leaving the screen.
@@ -568,9 +603,10 @@ class Test:
         time.sleep(2)
 
         print("== signing up")
-        sign_in = wait_for(self.adb, timeout=60, rid="signIn")
-        if sign_in is None:
-            raise RuntimeError("the sign in screen did not appear")
+        self.start()
+        if wait_for(self.adb, timeout=60, rid="signIn") is None:
+            raise RuntimeError("the sign in screen did not appear - the app is on "
+                               + self.where())
         self.screenshot("login")
 
         self.fill_login()
@@ -591,7 +627,21 @@ class Test:
         if register is not None:
             print("  the account is made through the screen")
             self.tap(register)
-            made = wait_for(self.adb, timeout=90, rid="list") is not None
+            # the answer of the server takes a moment: the drive is what says
+            # that it worked, and the words of the screen say why it did not
+            for _ in range(30):
+                nodes = dump(self.adb)
+                if find(nodes, rid="list") is not None:
+                    made = True
+                    break
+                error = find(nodes, rid="error")
+                if error is not None and error.text:
+                    print(f"  the screen answers: {error.text}")
+                    break
+                time.sleep(3)
+        if not made:
+            print(f"  after the account: the app is on {self.where()}")
+            print(self.what_went_wrong())
         if not made:
             # the account is made through the server and the screen is used to
             # sign in with it: what is proven is still the sign in of the app,
@@ -602,18 +652,23 @@ class Test:
                          {"email": EMAIL, "password": PASSWORD, "name": "tester"})
             except urllib.error.HTTPError:
                 pass  # the account is there already
-            self.fill_login()
-            sign_in = wait_for(self.adb, timeout=20, rid="signIn")
-            if sign_in is None:
-                raise RuntimeError("the screen of the sign in is gone")
-            self.tap(sign_in)
+            if not self.fill_login():
+                made = True
+            else:
+                sign_in = wait_for(self.adb, timeout=20, rid="signIn")
+                if sign_in is None:
+                    raise RuntimeError("the screen of the sign in is gone - the app is on "
+                                       + self.where())
+                self.tap(sign_in)
 
-        drive = wait_for(self.adb, timeout=90, rid="list")
+        drive = wait_for(self.adb, timeout=120, rid="list")
         if drive is None:
             self.screenshot("sign-in-failed")
             error = find(dump(self.adb), rid="error")
-            raise RuntimeError("the drive did not appear - the sign in failed"
-                               + (f": {error.text}" if error and error.text else ""))
+            raise RuntimeError(
+                "the drive did not appear - the app is on " + self.where()
+                + (f", the screen says: {error.text}" if error is not None and error.text else "")
+                + "\n" + self.what_went_wrong())
         self.screenshot("drive")
 
         print("== the account works")
