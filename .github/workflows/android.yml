@@ -138,12 +138,14 @@ jobs:
         run: android/build.sh
 
       - name: Run the app on the emulator
-        uses: reactivecircus/android-emulator-runner@v1
+        uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 31
           arch: x86_64
           profile: pixel_5
           disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-linux-hw-accel: auto
           script: |
             set -o pipefail
             python3 android/tools/emulator_test.py \
