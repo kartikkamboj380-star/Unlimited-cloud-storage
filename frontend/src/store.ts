@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { api, clearToken, getToken, setToken } from "./lib/api";
 import { abortUpload, listActiveUploads, uploadFile } from "./lib/upload";
+import { directEnabled } from "./lib/telegram/session";
+import { uploadDirectFile } from "./lib/telegram/directUploadFlow";
 import { sha256OfFile } from "./lib/sha256";
 import type { UploadState } from "./lib/upload";
 import type { User } from "./lib/types";
@@ -283,15 +285,26 @@ async function pump(id: number, file: File, folderId: string | null, resumeUploa
     }
 
     update({ status: "uploading" });
-    const result = await uploadFile({
-      file,
-      folderId,
-      sha256: sha,
-      uploadId: resumeUploadId,
-      signal: controller.signal,
-      onProgress: (loaded) => update({ loaded }),
-      onStatus: (detail) => update({ detail }),
-    });
+    // When the user connected their Telegram account the file travels
+    // straight from the device into Telegram - the server never sees it.
+    const direct = directEnabled();
+    const result = direct
+      ? await uploadDirectFile({
+          file,
+          folderId: folderId ?? undefined,
+          sha256: sha ?? undefined,
+          signal: controller.signal,
+          onProgress: (loaded) => update({ loaded }),
+        })
+      : await uploadFile({
+          file,
+          folderId,
+          sha256: sha,
+          uploadId: resumeUploadId,
+          signal: controller.signal,
+          onProgress: (loaded) => update({ loaded }),
+          onStatus: (detail) => update({ detail }),
+        });
     update({
       status: "done",
       loaded: file.size,

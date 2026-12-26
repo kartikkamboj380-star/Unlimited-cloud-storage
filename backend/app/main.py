@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .config import Settings
 from .db import build_engine, build_sessionmaker, init_db
 from .rate_limit import RateLimiter
-from .routers import admin, auth, files, folders, public, shares, uploads
+from .routers import admin, auth, direct, files, folders, public, shares, uploads
 from .services.file_service import FileService
 from .services.storage_base import StorageError
 from .services.storage_telegram import build_storage
@@ -242,6 +242,7 @@ def create_app() -> FastAPI:
         public.router,
         admin.router,
         uploads.router,
+        direct.router,
     ):
         app.include_router(router, prefix="/api")
 

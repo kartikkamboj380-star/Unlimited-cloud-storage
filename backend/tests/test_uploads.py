@@ -270,3 +270,26 @@ async def test_wrong_announced_checksum_is_rejected(app_factory):
         r = await c.post(f"/api/uploads/{init['upload_id']}/complete", json={})
         assert r.status_code == 400
         assert "checksum" in r.json()["detail"].lower()
+
+
+async def test_direct_upload_endpoints_require_authentication(app_factory):
+    """The direct (device -> Telegram) API is protected like every other route."""
+    async with make_client(app_factory()) as c:
+        for method, path, body in (
+            ("POST", "/api/uploads/direct/auth/code", {"phone": "+4915112345678"}),
+            ("POST", "/api/uploads/direct/auth/signin", {"phone": "+49", "code": "1",
+                                                        "phone_code_hash": "abcd"}),
+            ("GET", "/api/uploads/direct/channel", None),
+            ("POST", "/api/uploads/direct/prepare", {"name": "a.bin", "size": 10}),
+            ("POST", "/api/uploads/direct/commit", {"file_id": "x" * 16, "parts": []}),
+        ):
+            resp = await c.request(method, path, json=body)
+            assert resp.status_code in (401, 422), f"{path} -> {resp.status_code}"
+
+
+async def test_direct_upload_reports_a_missing_telegram_account(app_factory):
+    """Without a connected Telegram account the direct upload is refused."""
+    async with make_client(app_factory()) as c:
+        await register(c)
+        resp = await c.post("/api/uploads/direct/prepare", json={"name": "a.bin", "size": 10})
+        assert resp.status_code in (409, 501, 503), resp.text

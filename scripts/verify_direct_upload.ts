@@ -13,7 +13,7 @@
  * independent of the production channel, a temporary channel is created and
  * removed again.
  */
-import { Api, TelegramClient, WebSocketTransport } from "teleproto";
+import { Api, Logger, TelegramClient, WebSocketTransport } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 import { randomBytes } from "node:crypto";
 import { uploadDirect } from "../frontend/src/lib/telegram/directUpload";
@@ -47,12 +47,7 @@ async function main(): Promise<void> {
       connection: WebSocketTransport,
       connectionRetries: 2,
       requestRetries: 2,
-      baseLogger: {
-        level: "info",
-        log(level: string, message: string) {
-          console.log(`[telegram:${level}] ${message}`);
-        },
-      },
+      baseLogger: new Logger("info"),
     }
   );
   console.log("connecting to Telegram over the WebSocket transport ...");

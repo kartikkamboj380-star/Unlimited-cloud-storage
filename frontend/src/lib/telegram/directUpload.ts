@@ -9,9 +9,17 @@
  * The module is shared by the web app and by the end-to-end test in
  * `scripts/verify_direct_upload.ts`, so the tested code is the shipped code.
  */
-import { Api } from "teleproto";
 import bigInteger from "big-integer";
 import { Sha256 } from "../sha256";
+
+/**
+ * The Telegram library is loaded on demand - it is only needed when the
+ * direct upload mode is used and would otherwise triple the size of the app.
+ */
+async function telegramApi(): Promise<typeof import("teleproto").Api> {
+  const module = await import("teleproto");
+  return module.Api;
+}
 
 /** MTProto upload part size (Telegram requires 512 KiB multiples). */
 export const PART_BLOCK = 512 * 1024;
@@ -84,6 +92,7 @@ export async function resolveTarget(client: DirectClient, target: DirectUploadTa
     return joined;
   }
   if (target.accessHash) {
+    const Api = await telegramApi();
     return new Api.InputPeerChannel({
       channelId: bigInteger(target.chatId),
       accessHash: bigInteger(target.accessHash),
@@ -104,6 +113,7 @@ export async function uploadDirect(
   options: DirectUploadOptions
 ): Promise<DirectUploadResult> {
   const { file, name, caption, target, onProgress, signal, workers = 4 } = options;
+  const Api = await telegramApi();
   const size = file.size;
   const partCount = Math.max(1, Math.ceil(size / PART_BLOCK));
   const fileId = randomLong();

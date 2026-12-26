@@ -639,6 +639,43 @@ class TelegramStorage(StorageBackend):
             raise StorageError("could not create an invite link for the private channel")
         return int(entity.id), str(link)
 
+    async def export_invite_link(self, chat_id: int) -> str:
+        """Export a single use invite link for a private channel."""
+        assert self._client is not None
+        entity = await self._entity_for(chat_id)
+        invite = await self._client(
+            functions.messages.ExportChatInviteRequest(
+                peer=entity,
+                title="SkyVault",
+                request_approval=False,
+                expire_date=int(time.time()) + 3600,
+                usage_limit=1,
+            )
+        )
+        link = getattr(invite, "link", None)
+        if not link:
+            raise StorageError("could not export an invite link")
+        return str(link)
+
+    async def describe_parts(self, chat_id: int, message_ids: list[int]) -> list[dict]:
+        """Return the size and caption of the given documents of a channel."""
+        assert self._client is not None
+        entity = await self._entity_for(chat_id)
+        result = await self._client.get_messages(entity, ids=list(message_ids))
+        messages = result if isinstance(result, (list, tuple)) else [result]
+        out: list[dict] = []
+        for msg in messages:
+            if msg is None or not hasattr(msg, "document"):
+                continue
+            out.append(
+                {
+                    "message_id": int(msg.id),
+                    "size": int(msg.document.size),
+                    "caption": (msg.message or "")[:1000],
+                }
+            )
+        return out
+
     async def open_part(self, ref: int, chat_id: int | None = None) -> PartHandle:
         assert self._client is not None
         entity = await self._entity_for(chat_id)

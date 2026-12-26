@@ -4,6 +4,7 @@ import { Loader2, LogOut } from "lucide-react";
 import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
 import { useStore } from "../store";
+import TelegramConnect from "../components/TelegramConnect";
 
 export default function Settings() {
   const { user, setUser, toast, logout, prefs, setPref } = useStore();
@@ -34,6 +35,8 @@ export default function Settings() {
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
       <h1 className="text-xl font-bold">Settings</h1>
+
+      <TelegramConnect />
 
       <div className="card mt-4 p-5">
         <h2 className="font-semibold">Account</h2>
