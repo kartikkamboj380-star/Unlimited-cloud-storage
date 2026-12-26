@@ -73,7 +73,9 @@ jobs:
           set -o pipefail
           android/build.sh --bundle 2>&1 | tee "$RUNNER_TEMP/build.log" || {
             echo "::error::the build of the package failed"
-            tail -60 "$RUNNER_TEMP/build.log"
+            tail -60 "$RUNNER_TEMP/build.log" | while IFS= read -r line; do
+              echo "::error::$line"
+            done
             exit 1
           }
 
@@ -83,7 +85,9 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs \
             android/dist/skyvault-${{ env.VERSION }}.apk 2>&1 | tee "$RUNNER_TEMP/signature.log" || {
             echo "::error::the signature of the package is not valid"
-            cat "$RUNNER_TEMP/signature.log"
+            cat "$RUNNER_TEMP/signature.log" | while IFS= read -r line; do
+              echo "::error::$line"
+            done
             exit 1
           }
 
@@ -148,7 +152,9 @@ jobs:
               --server http://10.0.2.2:8000 \
               --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
               echo "::error::the app did not pass the test on the emulator"
-              tail -80 "$RUNNER_TEMP/emulator.log"
+              tail -80 "$RUNNER_TEMP/emulator.log" | while IFS= read -r line; do
+                echo "::error::$line"
+              done
               exit 1
             }
 
