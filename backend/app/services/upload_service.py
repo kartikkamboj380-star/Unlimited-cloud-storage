@@ -44,6 +44,14 @@ class _HashState:
         self.next_index = 0
 
 
+class _ChunkHash:
+    """Running MD5 of one stored chunk (Telegram verifies it below 10 MiB)."""
+
+    def __init__(self) -> None:
+        self.hasher = hashlib.md5()
+        self.size = 0
+
+
 @dataclass
 class SegmentPlan:
     index: int
@@ -71,6 +79,9 @@ class UploadService:
         self._locks: dict[str, asyncio.Lock] = {}
         # running whole-file hash per session
         self._hashers: dict[str, _HashState] = {}
+        # running chunk hash per (session, chunk) - Telegram verifies the MD5
+        # of every chunk that is smaller than 10 MiB
+        self._chunk_hashers: dict[tuple[str, int], _ChunkHash] = {}
 
     # ------------------------------------------------------------------ locks
 
@@ -261,6 +272,14 @@ class UploadService:
             run = _HashState()
             self._hashers[session.id] = run
         hash_ok = run is not None and plan.index == run.next_index
+        # The chunk hash covers the whole chunk: it is spread over several
+        # segments and the backend needs it to store small chunks.
+        chunk_key = (session.id, plan.chunk_index)
+        chunk_hash = self._chunk_hashers.get(chunk_key)
+        if chunk_hash is None:
+            chunk_hash = _ChunkHash()
+            self._chunk_hashers[chunk_key] = chunk_hash
+        chunk_hash_ok = chunk_hash.size == plan.chunk_offset
         try:
             async for block in chunks:
                 if not block:
@@ -270,6 +289,9 @@ class UploadService:
                 digest.update(block)
                 if hash_ok and run is not None:
                     run.hasher.update(block)
+                if chunk_hash_ok:
+                    chunk_hash.hasher.update(block)
+                    chunk_hash.size += len(block)
                 received += len(block)
                 await writer.write(block)
             if received != plan.length:
@@ -315,7 +337,22 @@ class UploadService:
         chunk_done = chunk_row.size >= plan.chunk_bytes
         part_ref: int | None = None
         if chunk_done:
-            part_ref = await writer.finish()
+            chunk_digest = (
+                chunk_hash.hasher.digest()
+                if chunk_hash.size == plan.chunk_bytes
+                else None
+            )
+            if chunk_digest is None and writer.requires_digest:
+                # The chunk was continued after a restart, so its checksum can
+                # no longer be proven - upload it again from its first segment.
+                await writer.abort()
+                await self._reset_chunk(db, session, plan.chunk_index)
+                raise UploadError(
+                    "Chunk has to be uploaded again",
+                    409,
+                    {"retry_chunk": plan.chunk_index},
+                )
+            part_ref = await writer.finish(chunk_digest)
             chunk_row.done = True
             chunk_row.ref = part_ref
             db.add(
@@ -360,6 +397,8 @@ class UploadService:
         """Forget a broken chunk so it is uploaded again from its first segment."""
         # The whole file hash cannot survive a resent segment.
         self._hashers.pop(session.id, None)
+        # ... and neither can the checksum of the chunk itself.
+        self._chunk_hashers.pop((session.id, chunk_index), None)
         chunk_row = (
             await db.execute(
                 select(UploadChunk).where(

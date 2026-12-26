@@ -36,6 +36,50 @@ async def _put(c, upload_id: str, index: int, data: bytes, sha: str | None = Non
     return await c.put(f"/api/uploads/{upload_id}/segments/{index}", content=data, headers=headers)
 
 
+async def test_chunk_checksum_covers_every_segment_of_the_chunk(app_factory):
+    """A chunk is assembled from several segments.
+
+    The storage backend needs the checksum of the *whole* chunk (Telegram
+    verifies it for every chunk below 10 MiB), so it has to be accumulated
+    over all segments that belong to the chunk.
+    """
+    app = app_factory(PART_SIZE_MB="4", SEGMENT_SIZE_MB="1")
+    digests: list[bytes | None] = []
+    storage = app.state.storage
+    original_finish = type(storage).open_chunk
+
+    async def open_chunk(meta, chunk_size, chunk_index, state=None):
+        writer = await original_finish(storage, meta, chunk_size, chunk_index, state)
+        real_finish = writer.finish
+
+        async def finish(digest=None):
+            digests.append(digest)
+            return await real_finish(digest)
+
+        writer.finish = finish  # type: ignore[method-assign]
+        return writer
+
+    storage.open_chunk = open_chunk  # type: ignore[method-assign]
+
+    async with make_client(app) as c:
+        await register(c)
+        payload = b"C" * (5 * 1024 * 1024 + 11)
+        init = await _init(c, size=len(payload), sha=_sha(payload))
+        assert init["total_chunks"] == 2
+        segment = init["segment_size"]
+        for index in range(init["total_segments"]):
+            piece = payload[index * segment : (index + 1) * segment]
+            r = await _put(c, init["upload_id"], index, piece, sha=_sha(piece))
+            assert r.status_code == 200, r.text
+        r = await c.post(f"/api/uploads/{init['upload_id']}/complete", json={"sha256": _sha(payload)})
+        assert r.status_code == 200, r.text
+
+    assert len(digests) == 2, "every chunk must be finished exactly once"
+    chunk_size = 4 * 1024 * 1024
+    assert digests[0] == hashlib.md5(payload[:chunk_size]).digest()
+    assert digests[1] == hashlib.md5(payload[chunk_size:]).digest()
+
+
 async def test_resumable_upload_roundtrip(app_factory):
     async with make_client(app_factory(Segment_SIZE_MB="1")) as c:
         await register(c)

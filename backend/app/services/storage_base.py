@@ -73,8 +73,18 @@ class ChunkWriter(ABC):
         """Wait until every accepted byte was confirmed by the backend."""
 
     @abstractmethod
-    async def finish(self) -> int:
-        """Finalise the chunk and return its opaque part ref."""
+    async def finish(self, digest: bytes | None = None) -> int:
+        """Finalise the chunk and return its opaque part ref.
+
+        ``digest`` is the MD5 of the complete chunk when the caller knows it
+        (the chunk was assembled from several segments). Backends that let the
+        remote store verify a checksum need it - see ``requires_digest``.
+        """
+
+    @property
+    def requires_digest(self) -> bool:
+        """True when the backend needs the chunk's MD5 to store it."""
+        return False
 
     @abstractmethod
     async def abort(self) -> None:

@@ -49,7 +49,7 @@ class MockChunkWriter(ChunkWriter):
         self._handle.write(data)
         self._written += len(data)
 
-    async def finish(self) -> int:
+    async def finish(self, digest: bytes | None = None) -> int:
         self._handle.flush()
         os.fsync(self._handle.fileno())
         self._handle.close()
