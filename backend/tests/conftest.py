@@ -45,9 +45,11 @@ def app_factory(data_dir: Path):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        for mod in list(sys.modules):
-            if mod.startswith("app"):
-                del sys.modules[mod]
+        # NOTE: the app modules are intentionally *not* removed from
+        # sys.modules - reloading them would create duplicate class objects
+        # (StorageError & co) and make identity based assertions flaky.
+        # create_app() reads the environment on every call, so resetting the
+        # environment is enough to isolate the tests.
         if str(BACKEND_DIR) not in sys.path:
             sys.path.insert(0, str(BACKEND_DIR))
         from app.main import create_app
