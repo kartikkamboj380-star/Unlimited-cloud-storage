@@ -40,6 +40,9 @@ CHECKS: list[tuple[str, bool, str]] = []
 def record(name: str, ok: bool, detail: str = "") -> bool:
     CHECKS.append((name, ok, detail))
     print(f"{'PASS' if ok else 'FAIL'}  {name}{(' - ' + detail) if detail else ''}", flush=True)
+    if not ok and os.environ.get("GITHUB_ACTIONS"):
+        message = f"{name} - {detail}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title=E2E check failed::{message}", flush=True)
     return ok
 
 
