@@ -49,7 +49,14 @@ jobs:
       # hour, so its logic is checked here, in seconds, before the emulator is
       # ever started
       - name: The harness of the emulator
-        run: python3 android/tools/test_harness.py
+        run: |
+          set -o pipefail
+          python3 android/tools/test_harness.py 2>&1 | tee "$RUNNER_TEMP/harness.log" || {
+            echo "::error::the harness of the emulator did not pass"
+            echo "::error::$(grep -E 'FAIL|Error|error' "$RUNNER_TEMP/harness.log" | head -15 | tr '\n' '|')"
+            echo "::error::$(tail -20 "$RUNNER_TEMP/harness.log" | tr '\n' '|')"
+            exit 1
+          }
 
       - name: Prepare the Android SDK
         run: |
@@ -158,10 +165,16 @@ jobs:
             -name '*.java' -not -name 'AndroidSegmentSource.java' \
             -not -name 'MediaStoreTarget.java' -not -name 'TransferService.java' \
             -not -name 'TransferStore.java')
-          javac -nowarn -d build/classes $SOURCES android/tools/JvmTransferTest.java
+          javac -nowarn -d build/classes $SOURCES android/tools/JvmTransferTest.java \
+            2>&1 | tee "$RUNNER_TEMP/javac.log" || {
+            echo "::error::the sources of the app did not compile on the JVM"
+            echo "::error::$(grep -E 'error|symbol|location' "$RUNNER_TEMP/javac.log" | head -20 | tr '\n' '|')"
+            exit 1
+          }
           java -cp build/classes app.skyvault.android.tools.JvmTransferTest \
             http://127.0.0.1:8099 2>&1 | tee "$RUNNER_TEMP/engines.log" || {
             echo "::error::the transfer engines did not pass"
+            echo "::error::$(grep -E '^   FAIL|Exception|CHECK' "$RUNNER_TEMP/engines.log" | head -20 | tr '\n' '|')"
             echo "::error::$(tail -30 "$RUNNER_TEMP/engines.log" | tr '\n' '|')"
             exit 1
           }

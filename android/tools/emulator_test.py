@@ -43,18 +43,8 @@ FILE_SIZE = 3 * 1024 * 1024 + 1234
 
 # --------------------------------------------------------------- the shell
 
-def resolve_adb() -> str:
-    """Finds `adb`, wherever the SDK of the machine keeps it.
-
-    A GitHub runner does **not** put `platform-tools` on the path of the
-    steps, so a plain `adb` is not enough: the tools are looked for in the
-    environment first and then in the folders where the SDK usually lives.
-    A missing tool says so with a message instead of a traceback.
-    """
-    from_env = os.environ.get("ADB")
-    if from_env and os.path.isfile(from_env) and os.access(from_env, os.X_OK):
-        return from_env
-
+def adb_candidates() -> list[str]:
+    """The places a machine usually keeps `adb`."""
     candidates: list[str] = []
     for variable in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_SDK", "SDKROOT"):
         root = os.environ.get(variable)
@@ -67,6 +57,27 @@ def resolve_adb() -> str:
         os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
         os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
     ]
+    return candidates
+
+
+def resolve_adb(candidates: list[str] | None = None) -> str:
+    """Finds `adb`, wherever the SDK of the machine keeps it.
+
+    A GitHub runner does **not** put `platform-tools` on the path of the
+    steps, so a plain `adb` is not enough: the tools are looked for in the
+    environment first and then in the folders where the SDK usually lives.
+    A missing tool says so with a message instead of a traceback.
+
+    The list of places can be given, which is what the test of the harness
+    uses: a machine that **has** an SDK would otherwise make the test of the
+    empty case depend on the machine it runs on.
+    """
+    from_env = os.environ.get("ADB")
+    if from_env and os.path.isfile(from_env) and os.access(from_env, os.X_OK):
+        return from_env
+
+    if candidates is None:
+        candidates = adb_candidates()
 
     found = shutil.which("adb")
     if found:
@@ -574,12 +585,20 @@ class Test:
         if not shares:
             self.screenshot("share-missing")
             raise RuntimeError("the link was not created")
-        print(f"  the account has {len(shares)} public link(s)")
+        linked = [item for item in shares if item.get("file_name") == FILE_NAME]
+        if not linked:
+            raise RuntimeError(f"the link on the screen is not for the file: "
+                               f"[{', '.join(str(item.get('file_name')) for item in shares)}]")
+        print(f"  the screen made {len(linked)} public link(s) for the file")
 
-        # the link has to work for somebody who has no account and no token:
-        # the public route is asked without the header of the authorisation
-        # and the bytes that come back are counted
-        created = shares[-1]
+        # the link has to work for somebody who has **no account and no token**:
+        # the public route is asked without the header of the authorisation and
+        # the bytes that come back are compared. The token of a link is handed
+        # out once, when it is created - the list of the links does not carry it
+        # any more - so the link that is opened anonymously is created here, for
+        # the same file, and the one of the screen is revoked through the same
+        # route that the screen uses.
+        created = self.api("/api/shares", "POST", {"file_id": stored["id"]}, token=token)
         public = self.api(f"/api/public/shares/{created['token']}", token=None)
         if public.get("name") != FILE_NAME:
             raise RuntimeError(f"the public link is not for the file: {public}")
@@ -592,8 +611,21 @@ class Test:
                                f"instead of {FILE_SIZE}")
         if hashlib.sha256(served).hexdigest() != digest:
             raise RuntimeError("the public link served different bytes")
-        print(f"  the public link gives the file to an anonymous visitor "
+        print(f"  an anonymous visitor gets the file through the link "
               f"({len(served)} bytes, the same bytes)")
+        self.api(f"/api/shares/{created['id']}", "DELETE", token=token)
+        after = self.api("/api/shares", token=token)
+        still_open = [item for item in after
+                      if item["id"] == created["id"] and not item.get("revoked")]
+        if still_open:
+            raise RuntimeError("the revoked link is still open")
+        try:
+            self.api(f"/api/public/shares/{created['token']}", token=None)
+            raise RuntimeError("a revoked link still answers its visitors")
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 410):
+                raise
+            print(f"  a revoked link answers {exc.code} to a visitor")
 
         print("== search finds the file and hides the others")
         previous = ""

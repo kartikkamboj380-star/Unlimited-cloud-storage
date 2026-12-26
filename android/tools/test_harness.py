@@ -137,35 +137,65 @@ def test_push_command() -> None:
 def test_adb_resolution() -> None:
     print("== adb is found")
     saved = dict(os.environ)
+    root = f"/tmp/fake-sdk-{os.getpid()}"
+    binary = os.path.join(root, "platform-tools", "adb")
+    os.makedirs(os.path.dirname(binary), exist_ok=True)
+    with open(binary, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n")
+    os.chmod(binary, 0o755)
     try:
-        # nowhere: the harness has to say so instead of raising FileNotFoundError
+        # nowhere: the harness has to say so instead of raising FileNotFoundError.
+        # the list of places is given empty on purpose - a runner **has** an SDK,
+        # and a test that depends on the machine it runs on is not a test
         os.environ.pop("ADB", None)
         os.environ["PATH"] = "/nonexistent"
         for name in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_SDK", "SDKROOT"):
             os.environ.pop(name, None)
         try:
-            harness.resolve_adb()
-            found_none = False
+            harness.resolve_adb(candidates=[])
+            reported = False
         except RuntimeError as exc:
-            found_none = "adb was not found" in str(exc)
-        check("a machine without adb is reported with a sentence", found_none)
+            reported = "adb was not found" in str(exc)
+        check("a machine without adb is reported with a sentence", reported)
 
-        # in the SDK of the environment, where the runner keeps it
-        root = "/tmp/fake-sdk-" + str(os.getpid())
-        binary = os.path.join(root, "platform-tools", "adb")
-        os.makedirs(os.path.dirname(binary), exist_ok=True)
-        with open(binary, "w") as handle:
-            handle.write("#!/bin/sh\n")
-        os.chmod(binary, 0o755)
+        # in the SDK of the environment, where the image of a runner keeps it
         os.environ["ANDROID_HOME"] = root
+        check("the SDK of the environment is looked in",
+              binary in harness.adb_candidates())
         check("adb of the SDK is found", harness.resolve_adb() == binary)
 
-        # pointed at by the environment
+        # pointed at by the environment, which wins over everything
         os.environ["ADB"] = binary
         check("ADB of the environment is used", harness.resolve_adb() == binary)
+        os.environ.pop("ADB", None)
+
+        # and a broken ADB does not hide the SDK
+        os.environ["ADB"] = "/nonexistent/adb"
+        check("an ADB that is not there is not used", harness.resolve_adb() == binary)
     finally:
         os.environ.clear()
         os.environ.update(saved)
+
+
+def test_api_assumptions() -> None:
+    """The mistakes this harness has already made, kept from coming back.
+
+    They all come from the same thing: the server does not answer the way a
+    guess would expect.
+    """
+    print("== the assumptions about the server")
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "emulator_test.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    # `GET /api/shares` answers with an **empty** token: the raw token of a
+    # link is handed out once, by the route that creates it. A test that takes
+    # the token from the list opens a link that does not exist.
+    check("the anonymous link is taken from the response that creates it",
+          'self.api("/api/shares", "POST"' in text)
+    check("the token of a link is not read from the list", "shares[-1]" not in text)
+    # the drive does not forget a revoked link - the row stays and carries the
+    # flag - so the flag is what has to be checked, not the absence
+    check("the revoked link is checked by its flag", 'get("revoked")' in text)
 
 
 def main() -> int:
@@ -173,6 +203,7 @@ def main() -> int:
     test_find()
     test_push_command()
     test_adb_resolution()
+    test_api_assumptions()
     print()
     if failures:
         print(f"FAILED: {failures} check(s)")

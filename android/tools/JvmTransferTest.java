@@ -246,18 +246,21 @@ public class JvmTransferTest {
         }
         check("the file is starred", starred);
 
+        // the search is asked **in the folder** - the method turns an empty
+        // folder into the root of the drive, and the file is not there any
+        // more since it was moved
         boolean foundBySearch = false;
-        for (FileItem item : api.files("", "renamed-by-the-app", 100)) {
+        for (FileItem item : api.files(folder, "renamed-by-the-app", 100)) {
             if (item.id.equals(uploaded.fileId)) {
                 foundBySearch = true;
             }
         }
         check("the search finds the file", foundBySearch);
-        boolean nothingFound = true;
-        for (FileItem item : api.files("", "qqzzxx-nothing-at-all", 100)) {
-            nothingFound = false;
+        int hidden = 0;
+        for (FileItem item : api.files(folder, "qqzzxx-nothing-at-all", 100)) {
+            hidden++;
         }
-        check("the search hides what is not there", nothingFound);
+        check("the search hides what is not there", hidden == 0);
 
         String ticket = api.downloadTicket(uploaded.fileId);
         check("a ticket for the download is given", ticket != null && !ticket.isEmpty());
@@ -275,14 +278,20 @@ public class JvmTransferTest {
             }
         }
         check("the link is in the list of the links", shareSeen);
+        check("a new link carries its token", share.token != null && !share.token.isEmpty());
         api.revokeShare(share.id);
-        boolean shareGone = true;
+        // the server keeps the row of a revoked link (the audit of the account
+        // has to say what was handed out), so what is checked is the flag and
+        // not the absence of the line
+        boolean revokedSeen = false;
         for (ShareItem item : api.shares()) {
-            if (item.id.equals(share.id)) {
-                shareGone = false;
+            if (item.id.equals(share.id) && item.revoked) {
+                revokedSeen = true;
             }
         }
-        check("a revoked link is no longer in the list", shareGone);
+        check("the link is marked as revoked", revokedSeen);
+        SkyVaultApi.Usage afterRevoke = api.usage();
+        check("a revoked link is no longer counted", afterRevoke.shareCount == 0);
 
         api.trashFile(uploaded.fileId);
         boolean inTheDrive = true;
