@@ -80,6 +80,9 @@ class FilePart(Base):
     idx: Mapped[int] = mapped_column(Integer)
     ref: Mapped[int] = mapped_column(BigInteger)  # Telegram message id (or mock ref)
     size: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Chat the part lives in. 0 = the shared storage channel, otherwise the id
+    # of the private channel that belongs to the owner of the file.
+    chat_id: Mapped[int] = mapped_column(BigInteger, default=0, index=True)
 
 
 class UploadSession(Base):

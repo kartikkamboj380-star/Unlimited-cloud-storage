@@ -36,15 +36,30 @@ function fail(message: string): never {
 }
 
 async function main(): Promise<void> {
+  const timer = setTimeout(() => {
+    fail("timed out after 150 seconds");
+  }, 150_000);
   const client = new TelegramClient(
     new StringSession(session),
     apiId,
     apiHash,
-    { connection: WebSocketTransport }
+    {
+      connection: WebSocketTransport,
+      connectionRetries: 2,
+      requestRetries: 2,
+      baseLogger: {
+        level: "info",
+        log(level: string, message: string) {
+          console.log(`[telegram:${level}] ${message}`);
+        },
+      },
+    }
   );
   console.log("connecting to Telegram over the WebSocket transport ...");
   console.log(`node ${process.version}, websocket available: ${typeof WebSocket !== "undefined"}`);
+  console.log("expected websocket endpoint: wss://venus.web.telegram.org:443/apiws");
   await client.connect();
+  clearTimeout(timer);
   console.log(`connected as ${client.api?._id ?? "unknown"}`);
 
   // A private channel that only exists for this test.
