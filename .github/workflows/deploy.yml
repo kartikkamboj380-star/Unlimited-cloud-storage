@@ -281,14 +281,27 @@ jobs:
             echo "PUBLIC_DEPLOY_URL is not configured - skipping the public check"
             exit 0
           fi
-          for i in $(seq 1 20); do
-            BODY=$(curl -s --max-time 20 "$DEPLOY_URL/api/health" || true)
-            echo "$BODY"
-            if echo "$BODY" | grep -q '"status":"ok"'; then
-              echo "::error title=Public deployment is live::${DEPLOY_URL}"
-              exit 0
-            fi
-            sleep 15
+          # a comma separated list of candidates is accepted - the first one
+          # that answers wins
+          IFS=',' read -ra CANDIDATES <<< "$DEPLOY_URL"
+          for URL in "${CANDIDATES[@]}"; do
+            URL="${URL%/}"
+            [ -z "$URL" ] && continue
+            echo "### checking $URL"
+            for i in $(seq 1 20); do
+              ERR=$(curl -s --max-time 20 -o body.json -w "%{http_code}" "$URL/api/health" 2>&1) || true
+              BODY=$(cat body.json 2>/dev/null || true)
+              echo "$BODY"
+              if echo "$BODY" | grep -q '"status":"ok"'; then
+                echo "::error title=Public deployment is live::${URL}"
+                exit 0
+              fi
+              if [ "$i" = "1" ]; then
+                echo "::error title=Public deployment not reachable yet::${URL} (${ERR:-no response})"
+              fi
+              sleep 15
+            done
+            echo "::error title=Public deployment unreachable::${URL}"
           done
           echo "::error title=Public deployment unreachable::${DEPLOY_URL}"
           exit 1
