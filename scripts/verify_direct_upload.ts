@@ -37,8 +37,10 @@ function fail(message: string): never {
 
 async function main(): Promise<void> {
   const client = new TelegramClient(
-    { apiId, apiHash, connection: WebSocketTransport },
-    new StringSession(session)
+    new StringSession(session),
+    apiId,
+    apiHash,
+    { connection: WebSocketTransport }
   );
   console.log("connecting to Telegram over the WebSocket transport ...");
   console.log(`node ${process.version}, websocket available: ${typeof WebSocket !== "undefined"}`);
