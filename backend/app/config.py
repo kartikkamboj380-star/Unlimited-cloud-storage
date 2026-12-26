@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     rate_upload_part_per_min: int = 240
     rate_download_per_min: int = 120
     rate_public_per_min: int = 30
+    # the direct login broker talks to Telegram on behalf of the user - it
+    # must not be usable to spam phone numbers or to brute force a code
+    rate_direct_login_per_min: int = 10
 
     # Serving
     cors_origins: str = ""           # comma separated extra origins (frontend usually same-origin)

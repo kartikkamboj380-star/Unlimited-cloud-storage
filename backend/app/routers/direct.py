@@ -85,9 +85,21 @@ def _file_out(f: File) -> dict:
 
 
 @router.post("/auth/code")
-async def request_code(payload: PhoneIn, settings: SettingsDep, storage: StorageDep, user: UserDep):
+async def request_code(
+    payload: PhoneIn,
+    request: Request,
+    settings: SettingsDep,
+    storage: StorageDep,
+    user: UserDep,
+):
     """Ask Telegram to send a login code to the user's phone."""
     await require_storage_ready(storage)
+    # the broker sends a code to a phone number - without a limit the
+    # endpoint could be used to spam strangers or to burn the quota of the
+    # Telegram account of the operator
+    request.app.state.limiter.check(
+        f"user:{user.id}", "direct_login", settings.rate_direct_login_per_min
+    )
     broker = TelegramLoginBroker(settings)
     try:
         phone_code_hash = await broker.request_code(payload.phone)
@@ -97,9 +109,19 @@ async def request_code(payload: PhoneIn, settings: SettingsDep, storage: Storage
 
 
 @router.post("/auth/signin")
-async def sign_in(payload: CodeIn, settings: SettingsDep, storage: StorageDep, user: UserDep):
+async def sign_in(
+    payload: CodeIn,
+    request: Request,
+    settings: SettingsDep,
+    storage: StorageDep,
+    user: UserDep,
+):
     """Finish the Telegram login and return the session for the browser."""
     await require_storage_ready(storage)
+    # a login code is short - the attempts against it have to be limited
+    request.app.state.limiter.check(
+        f"user:{user.id}", "direct_login", settings.rate_direct_login_per_min
+    )
     broker = TelegramLoginBroker(settings)
     try:
         session = await broker.sign_in(

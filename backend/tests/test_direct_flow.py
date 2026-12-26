@@ -120,3 +120,29 @@ async def test_mock_upload_is_disabled_without_the_mock_backend(app_factory):
             json={"file_id": "abcdefgh", "index": 0, "message_id": 1, "data": ""},
         )
         assert resp.status_code in (404, 500), resp.text
+
+
+async def test_direct_login_is_rate_limited(app_factory):
+    """The Telegram login broker must not be usable to spam phone numbers.
+
+    The broker sends a login code to a number that the caller names - it
+    talks to Telegram with the credentials of the operator. Without a limit
+    the endpoint could be used to harass strangers or to burn the quota of
+    the account, so the attempts of a user are limited.
+    """
+    async with make_client(app_factory(RATE_DIRECT_LOGIN_PER_MIN="2")) as c:
+        await register(c)
+        # the mock backend has no Telegram credentials, so the broker refuses
+        # the login - but the limit is checked *before* that
+        for _ in range(2):
+            r = await c.post("/api/uploads/direct/auth/code", json={"phone": "+4915112345678"})
+            assert r.status_code in (400, 429), r.text
+        r = await c.post("/api/uploads/direct/auth/code", json={"phone": "+4915112345678"})
+        assert r.status_code == 429, r.text
+
+
+async def test_direct_login_needs_an_account(app_factory):
+    """The broker is only available for a signed in user."""
+    async with make_client(app_factory()) as c:
+        r = await c.post("/api/uploads/direct/auth/code", json={"phone": "+4915112345678"})
+        assert r.status_code in (401, 422), r.text

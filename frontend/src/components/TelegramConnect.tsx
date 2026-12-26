@@ -5,7 +5,9 @@ import {
   clearSession,
   completeLogin,
   hasDirectSession,
+  rememberOnDevice,
   requestLoginCode,
+  setRememberOnDevice,
   storedPhone,
 } from "../lib/telegram/session";
 
@@ -24,6 +26,7 @@ export default function TelegramConnect() {
   const [needPassword, setNeedPassword] = useState(false);
   const [hash, setHash] = useState("");
   const [busy, setBusy] = useState(false);
+  const [remember, setRemember] = useState(rememberOnDevice());
 
   useEffect(() => {
     setConnected(hasDirectSession());
@@ -67,10 +70,23 @@ export default function TelegramConnect() {
           <CheckCircle2 size={16} /> Telegram is connected - files travel directly from this device
           into your private channel.
         </p>
+        <label className="mt-4 flex items-center gap-2 text-xs text-slate-500">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => {
+              setRemember(e.target.checked);
+              setRememberOnDevice(e.target.checked);
+            }}
+          />
+          Remember this device (the session is a credential - it stays in this tab otherwise)
+        </label>
         <button
           className="btn-ghost mt-4 text-sm"
           onClick={() => {
             clearSession();
+            setRememberOnDevice(false);
+            setRemember(false);
             setConnected(false);
             toast("info", "Telegram disconnected");
           }}
@@ -120,6 +136,17 @@ export default function TelegramConnect() {
             />
           </>
         )}
+        <label className="flex items-center gap-2 text-xs text-slate-500">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => {
+              setRemember(e.target.checked);
+              setRememberOnDevice(e.target.checked);
+            }}
+          />
+          Remember this device (the session is a credential - it stays in this tab otherwise)
+        </label>
         <button
           className="btn-primary mt-1"
           onClick={() => void signIn()}
