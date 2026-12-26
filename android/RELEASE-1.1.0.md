@@ -81,6 +81,17 @@ adb install -r skyvault-1.1.0.apk
   closed on the way out. The descriptor now lives as long as the stream does, a
   resumed upload **jumps** to the byte it stopped at instead of reading over the
   first half of the file again, and a failed transfer says *why* on the screen.
+* **the descriptor of a downloaded file was closed twice** - the same fault on
+  the other side of a transfer. A stream made from the descriptor of a file uses
+  the very number, so closing both returns it twice and something else loses it.
+  One close now, by the object that owns it.
+* **a message of the app stood over the drive**: making a public link answers
+  with a dialog, and the next screen of the test could not be touched through it.
+  The test closes what the app puts up, the way a person does.
+* the test of the app on a real screen reads a button however the theme writes it
+  (capitals, or a description instead of a text), scrolls a dialog whose buttons
+  fall below the screen, and prints what the screen holds when it still cannot
+  find one.
 * the pipeline no longer loses `adb` between the steps of a job, the harness
   pushes the file of the test with the command that exists, and the download is
   proven by comparing the **bytes** that come back with the bytes that left.

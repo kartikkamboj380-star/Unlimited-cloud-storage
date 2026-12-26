@@ -264,7 +264,8 @@ def find(nodes: list[Node], text: str | None = None, rid: str | None = None,
     return None
 
 
-def labelled(nodes: list[Node], label: str) -> Node | None:
+def labelled(nodes: list[Node], label: str,
+             clickable: bool | None = None) -> Node | None:
     """The node of a screen that carries `label`, however it is written.
 
     A theme shows the word of a button in capitals, a button may say itself in
@@ -275,6 +276,10 @@ def labelled(nodes: list[Node], label: str) -> Node | None:
     wanted = label.strip().lower()
     for node in nodes:
         if not rect(node):
+            continue
+        if clickable is not None and node.clickable != clickable:
+            # the title of a dialog says the same words as the button of it, and
+            # the title cannot be touched
             continue
         for value in (node.text, node.desc):
             if value and value.strip().lower() == wanted:
@@ -475,17 +480,44 @@ class Test:
             nodes = dump(self.adb)
         return shows_the_drive(nodes)
 
-    def find_button(self, label: str, timeout: float = 15) -> Node | None:
+    def find_button(self, label: str, timeout: float = 15,
+                    clickable: bool | None = None) -> Node | None:
         """Waits for the button of a dialog by the word on it."""
         deadline = time.time() + timeout
         while time.time() < deadline:
-            hit = labelled(dump(self.adb), label)
+            hit = labelled(dump(self.adb), label, clickable)
             if hit is not None:
                 return hit
             time.sleep(1)
         return None
 
-    def where(self) -> str:
+    def clear_the_screens(self, want: str = "search", timeout: float = 45) -> bool:
+        """Closes whatever dialog the app has put over the drive.
+
+        A message of the app is a **modal** dialog: the drive is behind it and
+        nothing on the drive can be touched through it. The app answers the
+        making of a public link with "the link is ready" - and a test that walks
+        on to the next screen finds no button of the search, because the search
+        is under a dialog that has to be closed first.
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            nodes = dump(self.adb)
+            if find(nodes, rid=want) is not None:
+                return True
+            touched = False
+            for label in ("OK", "Done", "Close", "Got it", "Cancel"):
+                button = labelled(nodes, label)
+                if button is not None:
+                    self.tap(button)
+                    time.sleep(1.5)
+                    touched = True
+                    break
+            if not touched:
+                time.sleep(1)
+        return False
+
+
         """The screen the app is on, in the words of the app itself."""
         nodes = dump(self.adb)
         if not nodes:
@@ -864,6 +896,13 @@ class Test:
         time.sleep(2)
         self.screenshot("share")
 
+        # the app says that the link is ready in a dialog of its own, and the
+        # drive is behind it: the screen has to be cleared before anything on it
+        # can be touched again
+        if not self.clear_the_screens("search"):
+            raise RuntimeError("the drive did not come back after the link - the screen holds: "
+                               + screen_summary(dump(self.adb)))
+
         shares = []
         deadline = time.time() + 45
         while time.time() < deadline:
@@ -917,6 +956,8 @@ class Test:
             print(f"  a revoked link answers {exc.code} to a visitor")
 
         print("== search finds the file and hides the others")
+        if wait_for(self.adb, timeout=30, rid="search") is None:
+            self.clear_the_screens("search")
         previous = ""
         for query, should_be_there in (("skyvault", True), ("qqzzxx-nothing", False)):
             search_button = wait_for(self.adb, timeout=20, rid="search")
@@ -961,8 +1002,11 @@ class Test:
         self.tap(field)
         self.adb.shell("input keyevent KEYCODE_MOVE_END")
         self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 2)))
+        self.adb.shell("input keyevent KEYCODE_BACK")  # the keyboard, not the dialog
+        time.sleep(1)
         ok = self.find_button("OK", timeout=20)
-        self.tap(ok)
+        if ok is not None:
+            self.tap(ok)
         time.sleep(2)
 
         print("== the transfers of the account")
@@ -999,9 +1043,10 @@ class Test:
         if sign_out is None:
             raise RuntimeError("the button of the sign out did not appear")
         self.tap(sign_out)
-        confirm = wait_for(self.adb, timeout=20, text="Sign out", clickable=True)
+        confirm = self.find_button("Sign out", timeout=20, clickable=True)
         if confirm is None:
-            raise RuntimeError("the confirmation of the sign out did not appear")
+            raise RuntimeError("the confirmation of the sign out did not appear - the screen "
+                               "holds: " + screen_summary(dump(self.adb)))
         self.tap(confirm)
         if wait_for(self.adb, timeout=60, rid="signIn") is None:
             self.screenshot("signed-in-still")

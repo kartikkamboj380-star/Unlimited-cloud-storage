@@ -356,13 +356,20 @@ jobs:
           echo "the package that is tested: $APK"
           # the phone reaches the runner through 10.0.2.2; the test itself runs
           # **on** the runner, where that address belongs to the emulator
-          ADB="${ADB:-$(command -v adb)}" python3 android/tools/emulator_test.py \
+          ADB="${ADB:-$(command -v adb)}" python3 -u android/tools/emulator_test.py \
             --apk "$APK" \
             --server http://10.0.2.2:8000 \
             --api http://127.0.0.1:8000 \
             --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
             echo "::error::the app did not pass the test on the emulator"
-            echo "::error::$(tail -40 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
+            # the words of the failure first, on their own: an annotation of the
+            # runner is cut short, and the end of a log is the last thing that
+            # should be lost - python writes what it prints in blocks when its
+            # output is a pipe, so the line of the failure was not even in the
+            # last forty lines (hence the -u above)
+            REASON="$(awk '/^FAILED:/{found=1} found' "$RUNNER_TEMP/emulator.log" | head -c 4000 | tr '\n' '|')"
+            echo "::error::${REASON:-there is no FAILED line in the log of the harness}"
+            echo "::error::$(tail -25 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
             "${ADB:-adb}" logcat -d -b crash -t 200 > "$RUNNER_TEMP/crash.txt" 2>/dev/null || true
             exit 1
           }

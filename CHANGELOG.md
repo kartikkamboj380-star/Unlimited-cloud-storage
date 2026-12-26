@@ -71,6 +71,10 @@ screen instead of the word *error* alone.
   a file read from the beginning is left to the stream of the provider, which
   owns its descriptor already. The name of the failing class is shown with the
   reason now, on the screen and in the test.
+- The same two faults were waiting in the **download** into a file of the
+  device: `FileTarget.streamForAppend` closed the stream made from the descriptor
+  of a `RandomAccessFile` and then closed the file itself, which is the same
+  number twice. It flushes and closes the file once now.
 
 ### Fixed — the test that could not see a signed-in app
 
@@ -81,6 +85,33 @@ list of files, and an Android list with no rows has nothing to say about itself.
 and `shows_the_drive()` are now the only way the harness knows it is looking at
 the drive, and the harness carries a check that builds an empty drive out of
 nodes and must recognise it.
+
+### Fixed — the word of a button, however it is written
+
+The upload and the download passed on a real emulator and the public link did
+not: the test tapped *Share link*, waited for a button that reads **Create** and
+reported that no dialog had appeared. The theme of a device writes the word of a
+button in capitals, and a button can also say itself in its description instead
+of its text. `labelled()` compares a word without regard to case in either, and
+refuses a node that is not on the screen; a dialog whose buttons fall below the
+screen is scrolled and asked again; a failure prints what the screen does hold.
+
+### Fixed — the message that stood over the drive
+
+The link worked: the button of it was found, the server had it, an anonymous
+visitor downloaded the same bytes and a revoked link answered 404. The next step
+of the test could not see the drive, because **the app was still talking**: the
+answer to making a link is a modal dialog — "the link is ready" — and a screen
+behind a dialog cannot be touched through it. `clear_the_screens()` closes what
+the app put up and waits for the drive to be reachable before the test goes on,
+which is also what a person does.
+
+- **The reason of a failure could not be read.** The runner cuts an annotation
+  short, and python writes what it prints in blocks when its output is a pipe:
+  the line that said what failed was not even among the last forty lines that
+  were turned into an annotation. The harness now runs unbuffered and the words
+  of the failure are put in an annotation of their own, before the tail of the
+  log.
 
 ### Fixed — every PATCH the app sends
 
@@ -141,7 +172,7 @@ kept, because the pictures are assets of the release.
 
 ### Tested
 
-- The harness has its own tests (`android/tools/test_harness.py`, 48 checks)
+- The harness has its own tests (`android/tools/test_harness.py`, 61 checks)
   on a view hierarchy modelled on the layouts of the app, and it runs before
   the emulator is started.
 - The proof on the emulator now checks a **real round trip**: the file is

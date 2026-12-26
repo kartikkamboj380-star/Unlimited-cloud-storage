@@ -74,6 +74,10 @@ def dump_of(root: ET.Element) -> list[harness.Node]:
     return nodes
 
 
+def here_of(path):
+    return os.path.dirname(os.path.abspath(path))
+
+
 def screen(*children):
     """One screen: the nodes given, as a device would report them."""
     root = node(clazz="android.widget.FrameLayout")
@@ -335,6 +339,21 @@ def test_a_button_says_itself_in_more_than_one_way() -> None:
     check("a node without bounds on the screen is not a button",
           harness.labelled(invisible, "Create") is None)
     check("another word is not accepted", harness.labelled(caps, "Cancel") is None)
+    title = screen(node("", "Sign out", "[80,1200][600,1300]"),
+                   node("android:id/button2", "SIGN OUT", "[600,1500][900,1620]",
+                        clazz="android.widget.Button", clickable="true"),
+                   node("android:id/button1", "Cancel", "[300,1500][600,1620]",
+                        clazz="android.widget.Button", clickable="true"))
+    check("the title of a dialog is not its button",
+          harness.labelled(title, "Sign out", clickable=True).clazz.endswith("Button"))
+    check("a word that only a title carries is not a button",
+          harness.labelled(title, "Cancel", clickable=True) is not None
+          and harness.labelled(screen(node("", "Cancel", "[80,1200][600,1300]")),
+                               "Cancel", clickable=True) is None)
+    with open(os.path.join(here_of(__file__), "emulator_test.py"), encoding="utf-8") as handle:
+        driver = handle.read()
+    check("a modal message is closed before the next screen is asked for",
+          "def clear_the_screens(" in driver and "self.clear_the_screens(\"search\")" in driver)
 
 
 def test_api_assumptions() -> None:
