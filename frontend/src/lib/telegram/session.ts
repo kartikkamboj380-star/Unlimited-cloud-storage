@@ -5,12 +5,19 @@
  * credentials never leave it); the resulting session is kept in the browser
  * and used to talk MTProto to Telegram directly - the file bytes never pass
  * through the server.
+ *
+ * **The session is a credential.** It is as good as the password of the
+ * Telegram account, so it is only kept in the `sessionStorage` of the tab
+ * (a reload keeps it, closing the tab throws it away). The user can ask
+ * explicitly for the device to remember it - then it lives in the
+ * `localStorage` of the browser until the account is disconnected.
  */
 import { api } from "../api";
 
 const SESSION_KEY = "skyvault.telegram.session";
 const PHONE_KEY = "skyvault.telegram.phone";
 const API_KEY = "skyvault.telegram.api";
+const REMEMBER_KEY = "skyvault.telegram.remember";
 
 export interface DirectChannel {
   chat_id: number;
@@ -24,19 +31,95 @@ export interface TelegramCredentials {
   api_hash: string;
 }
 
-function read(key: string): string {
+/** The storage of the tab - the session lives here by default. */
+function tabStorage(): Storage | null {
   try {
-    return window.localStorage.getItem(key) ?? "";
+    return window.sessionStorage ?? null;
   } catch {
-    return "";
+    return null;
   }
 }
 
-function write(key: string, value: string): void {
+/** The storage of the browser - only used when the user asked for it. */
+function deviceStorage(): Storage | null {
   try {
-    window.localStorage.setItem(key, value);
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function read(key: string): string {
+  const tab = tabStorage();
+  if (tab) {
+    try {
+      const value = tab.getItem(key);
+      if (value) return value;
+    } catch {
+      /* fall through to the device storage */
+    }
+  }
+  if (rememberOnDevice()) {
+    const device = deviceStorage();
+    if (device) {
+      try {
+        return device.getItem(key) ?? "";
+      } catch {
+        return "";
+      }
+    }
+  }
+  return "";
+}
+
+function write(key: string, value: string): void {
+  const tab = tabStorage();
+  try {
+    tab?.setItem(key, value);
   } catch {
     /* private mode - the session is simply not remembered */
+  }
+  if (rememberOnDevice()) {
+    const device = deviceStorage();
+    try {
+      device?.setItem(key, value);
+    } catch {
+      /* the device storage is blocked or full */
+    }
+  }
+}
+
+/** True when the device is allowed to remember the session. */
+export function rememberOnDevice(): boolean {
+  const device = deviceStorage();
+  if (!device) return false;
+  try {
+    return device.getItem(REMEMBER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Let the device remember the session (or forget it again). */
+export function setRememberOnDevice(remember: boolean): void {
+  const device = deviceStorage();
+  const tab = tabStorage();
+  try {
+    if (remember) {
+      device?.setItem(REMEMBER_KEY, "1");
+      // move the session of the tab into the device storage
+      for (const key of [SESSION_KEY, PHONE_KEY, API_KEY]) {
+        const value = tab?.getItem(key);
+        if (value) device?.setItem(key, value);
+      }
+    } else {
+      device?.removeItem(REMEMBER_KEY);
+      for (const key of [SESSION_KEY, PHONE_KEY, API_KEY]) {
+        device?.removeItem(key);
+      }
+    }
+  } catch {
+    /* the storage is blocked - the session stays in the tab */
   }
 }
 
@@ -68,6 +151,13 @@ export function clearSession(): void {
     window.localStorage.removeItem(SESSION_KEY);
     window.localStorage.removeItem(PHONE_KEY);
     window.localStorage.removeItem(API_KEY);
+  } catch {
+    /* ignore */
+  }
+  try {
+    window.sessionStorage.removeItem(SESSION_KEY);
+    window.sessionStorage.removeItem(PHONE_KEY);
+    window.sessionStorage.removeItem(API_KEY);
   } catch {
     /* ignore */
   }

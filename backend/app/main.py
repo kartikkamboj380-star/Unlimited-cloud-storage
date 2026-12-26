@@ -36,11 +36,18 @@ GOOGLE_ORIGINS = ("https://accounts.google.com",)
 TELEGRAM_ORIGINS = ("https://telegram.org",)
 
 
+# The direct mode talks to Telegram from the browser over MTProto. The
+# library uses the WebSocket addresses of Telegram ("pluto.web.telegram.org"
+# and its siblings) - without them in `connect-src` the browser would block
+# every connection of the direct mode.
+TELEGRAM_WEBSOCKET_HOSTS = ["wss://*.web.telegram.org"]
+
+
 def build_csp(settings: Settings) -> str:
     script = ["'self'"]
     style = ["'self'"]
     img = ["'self'", "data:", "blob:"]
-    connect = ["'self'"]
+    connect = ["'self'", *TELEGRAM_WEBSOCKET_HOSTS]
     frame = ["'self'", "blob:"]
     if settings.google_login_enabled:
         script.append("https://accounts.google.com")
