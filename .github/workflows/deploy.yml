@@ -133,9 +133,11 @@ jobs:
           python3 scripts/verify_deployment.py --base-url http://localhost:8000 --expect-telegram --large-size-mb 12 > e2e.log 2>&1
           RC=$?
           cat e2e.log
-          SUMMARY=$(grep -E "checks passed|^FAILED" e2e.log | tr '\n' ' ')
+          cat e2e.log >> "$GITHUB_STEP_SUMMARY"
+          SUMMARY=$(grep -E "checks passed|^FAILED" e2e.log | tr '\n' ' ' | head -c 900)
           if [ "$RC" -ne 0 ]; then
             echo "::error title=E2E verification failed::${SUMMARY}"
+            echo "::error title=E2E output::$(tail -25 e2e.log | tr '\n' '|' | head -c 1800)"
             echo "::error title=Container logs::$(docker logs skyvault-verify 2>&1 | tail -40 | tr '\n' '|' | head -c 1800)"
             exit 1
           fi
