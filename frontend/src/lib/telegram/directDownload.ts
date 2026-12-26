@@ -10,9 +10,9 @@
  * the same channel, the same MTProto transport - only the direction differs.
  *
  * The telegram library writes into the sink through its "writer target"
- * contract: `write(data)` for every chunk and `close()` when the file is
- * complete. The sinks below implement exactly that contract and are
- * idempotent, because the library closes the target itself.
+ * contract: `write(data)` for every chunk and `close()` when a *document* is
+ * complete. The sinks below implement exactly that contract, keep the file
+ * open across the documents and are finalised with `finish()`.
  */
 import { api, ApiError } from "../api";
 import { Sha256 } from "../sha256";
@@ -54,27 +54,49 @@ export async function fetchDirectPlan(fileId: string): Promise<DirectDownloadPla
   }
 }
 
-/** A sink receives the bytes of the file in order. */
+/**
+ * A sink receives the bytes of the file in order.
+ *
+ * The telegram library writes every document of a file through its own
+ * "writer target" and closes that target when the document is done - so
+ * `close()` is called **once per document**, not once per file. The sink
+ * therefore keeps the underlying resource open and is finalised with
+ * `finish()` when the whole file is through.
+ */
 export interface Sink {
   write(data: Uint8Array): Promise<void>;
+  /** The library finished one document. The file stays open. */
   close(): Promise<void>;
+  /** The whole file is complete - now the resource may be closed. */
+  finish(): Promise<void>;
   abort(): Promise<void>;
+  /** How many bytes have been written so far. */
+  readonly bytesWritten: number;
 }
 
-/** Base class that makes `close()` and `abort()` safe to call twice. */
+/** Base class that makes `close()`, `finish()` and `abort()` safe to repeat. */
 abstract class BaseSink implements Sink {
-  protected closed = false;
+  protected finished = false;
   protected aborted = false;
+  protected written = 0;
 
   abstract write(data: Uint8Array): Promise<void>;
 
+  get bytesWritten(): number {
+    return this.written;
+  }
+
   async close(): Promise<void> {
-    if (this.closed || this.aborted) return;
-    this.closed = true;
+    /* one document is done - the file continues */
+  }
+
+  async finish(): Promise<void> {
+    if (this.finished || this.aborted) return;
+    this.finished = true;
   }
 
   async abort(): Promise<void> {
-    if (this.aborted || this.closed) return;
+    if (this.aborted || this.finished) return;
     this.aborted = true;
   }
 }
@@ -87,16 +109,17 @@ class DiskSink extends BaseSink {
 
   async write(data: Uint8Array): Promise<void> {
     await this.writer.write(data as unknown as BufferSource);
+    this.written += data.length;
   }
 
-  override async close(): Promise<void> {
-    if (this.closed || this.aborted) return;
-    this.closed = true;
+  override async finish(): Promise<void> {
+    if (this.finished || this.aborted) return;
+    this.finished = true;
     await this.writer.close();
   }
 
   override async abort(): Promise<void> {
-    if (this.aborted || this.closed) return;
+    if (this.aborted || this.finished) return;
     this.aborted = true;
     try {
       await this.writer.abort();
@@ -112,10 +135,11 @@ class MemorySink extends BaseSink {
 
   override async write(data: Uint8Array): Promise<void> {
     this.chunks.push(data);
+    this.written += data.length;
   }
 
   override async abort(): Promise<void> {
-    if (this.aborted || this.closed) return;
+    if (this.aborted || this.finished) return;
     this.aborted = true;
     this.chunks.length = 0;
   }
@@ -136,16 +160,17 @@ class HashingSink extends BaseSink {
   override async write(data: Uint8Array): Promise<void> {
     this.hash.update(data);
     await this.inner.write(data);
+    this.written += data.length;
   }
 
-  override async close(): Promise<void> {
-    if (this.closed || this.aborted) return;
-    this.closed = true;
-    await this.inner.close();
+  override async finish(): Promise<void> {
+    if (this.finished || this.aborted) return;
+    this.finished = true;
+    await this.inner.finish();
   }
 
   override async abort(): Promise<void> {
-    if (this.aborted || this.closed) return;
+    if (this.aborted || this.finished) return;
     this.aborted = true;
     await this.inner.abort();
   }
@@ -192,6 +217,8 @@ export interface DirectDownloadOptions {
 
 export interface DirectDownloadResult {
   size: number;
+  /** How many bytes really arrived. */
+  bytesWritten: number;
   /** True when the bytes were checked against the sha256 of the catalogue. */
   verified: boolean;
   sha256: string | null;
@@ -271,7 +298,15 @@ export async function downloadParts(
       loaded = before + part.size;
       options.onProgress?.(loaded, plan.size);
     }
-    await sink.close();
+    // the library closed its target after every document - the file itself
+    // is only finished now
+    await sink.finish();
+    const expected = plan.parts.reduce((sum, part) => sum + part.size, 0);
+    if (expected && sink.bytesWritten !== expected) {
+      throw new Error(
+        `the download was incomplete: ${sink.bytesWritten} of ${expected} bytes arrived`
+      );
+    }
   } catch (error) {
     await sink.abort().catch(() => undefined);
     throw error;
@@ -332,7 +367,7 @@ export async function downloadDirectFile(
       throw new Error("the downloaded bytes do not match the checksum of the catalogue");
     }
     const verified = Boolean(sha256 && plan.sha256 && sha256 === plan.sha256);
-    return { size: plan.size, verified, sha256, mode };
+    return { size: plan.size, bytesWritten: raw.bytesWritten, verified, sha256, mode };
   } catch (error) {
     if (sink) await sink.abort().catch(() => undefined);
     throw error;

@@ -21,23 +21,46 @@ vi.mock("./session", () => ({
   directChannel: () => directChannel(),
 }));
 
-import { downloadDirectFile, fetchDirectPlan } from "./directDownload";
+import { downloadDirectFile, downloadParts, fetchDirectPlan } from "./directDownload";
 
+/**
+ * A fake telegram client.
+ *
+ * It mimics the library's writer target: it writes the bytes into the sink
+ * and closes the sink after every document - which is exactly the behaviour
+ * that broke the first version of the downloader.
+ */
 function makeClient(bytes: Record<number, Uint8Array>, existing?: number[]) {
   const written: Uint8Array[] = [];
+  const closedPerDocument: number[] = [];
   return {
     written,
+    closedPerDocument,
     getEntity: vi.fn(async () => ({ id: 42 })),
     getMessages: vi.fn(async (_entity: unknown, params: { ids: number[] }) =>
       params.ids.filter((id) => !existing || existing.includes(id)).map((id) => ({ id }))
     ),
-    downloadMedia: vi.fn(async (message: { id: number }, params: { outputFile: { write: (data: Uint8Array) => Promise<void> } }) => {
-      const data = bytes[message.id];
-      if (!data) throw new Error("no such message");
-      await params.outputFile.write(data);
-      written.push(data);
-      return undefined;
-    }),
+    downloadMedia: vi.fn(
+      async (
+        message: { id: number },
+        params: {
+          outputFile: {
+            write: (data: Uint8Array) => Promise<void>;
+            close: () => Promise<void>;
+            finish: () => Promise<void>;
+          };
+        }
+      ) => {
+        const data = bytes[message.id];
+        if (!data) throw new Error("no such message");
+        await params.outputFile.write(data);
+        written.push(data);
+        // the library closes its target after every document
+        await params.outputFile.close();
+        closedPerDocument.push(message.id);
+        return undefined;
+      }
+    ),
     disconnect: vi.fn(async () => undefined),
   };
 }
@@ -85,6 +108,56 @@ describe("direct download", () => {
     expect((client.downloadMedia.mock.calls[1][0] as { id: number }).id).toBe(1001);
     expect(client.written.length).toBe(2);
     expect(client.disconnect).toHaveBeenCalled();
+  });
+
+  it("keeps the file open across the documents of a file", async () => {
+    // three documents, exactly like a file that is split into parts
+    const first = new Uint8Array([1, 2]);
+    const second = new Uint8Array([3, 4]);
+    const third = new Uint8Array([5, 6]);
+    const client = makeClient({ 1000: first, 1001: second, 1002: third });
+
+    // a sink that behaves like the browser sinks: the library closes it
+    // after every document, the file is only finished at the very end
+    const chunks: Uint8Array[] = [];
+    let finished = false;
+    const sink = {
+      bytesWritten: 0,
+      write: async (data: Uint8Array) => {
+        chunks.push(data);
+        sink.bytesWritten += data.length;
+      },
+      close: async () => {
+        /* the library closes the target after every document */
+      },
+      finish: async () => {
+        finished = true;
+      },
+      abort: async () => {
+        chunks.length = 0;
+      },
+    };
+
+    const plan = {
+      file_id: "f1",
+      name: "movie.bin",
+      mime: "application/octet-stream",
+      size: 6,
+      sha256: null,
+      chat_id: 42,
+      parts: [
+        { index: 0, message_id: 1000, size: 2 },
+        { index: 1, message_id: 1001, size: 2 },
+        { index: 2, message_id: 1002, size: 2 },
+      ],
+    };
+    await downloadParts(client as never, {}, plan, sink as never);
+
+    // every byte of every document arrived
+    expect(chunks.length).toBe(3);
+    expect(chunks.reduce((sum, chunk) => sum + chunk.length, 0)).toBe(6);
+    expect(finished).toBe(true);
+    expect(client.closedPerDocument.length).toBe(3);
   });
 
   it("fails when a document is missing in the channel", async () => {

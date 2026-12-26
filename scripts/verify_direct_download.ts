@@ -33,24 +33,35 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** Collects the bytes that arrive from telegram (the browser writes them to disk). */
+/**
+ * Collects the bytes that arrive from telegram (the browser writes them to
+ * disk).
+ *
+ * The telegram library closes its target after every *document*, so the sink
+ * has to stay open until the whole file is through - that is what
+ * `finish()` is for.
+ */
 class CollectingSink {
   readonly chunks: Uint8Array[] = [];
   length = 0;
-  private closed = false;
+  private finished = false;
 
   async write(data: Uint8Array): Promise<void> {
-    if (this.closed) return;
+    if (this.finished) return;
     this.chunks.push(data);
     this.length += data.length;
   }
 
   async close(): Promise<void> {
-    this.closed = true;
+    /* one document is done - the file continues */
+  }
+
+  async finish(): Promise<void> {
+    this.finished = true;
   }
 
   async abort(): Promise<void> {
-    this.closed = true;
+    this.finished = true;
     this.chunks.length = 0;
   }
 
