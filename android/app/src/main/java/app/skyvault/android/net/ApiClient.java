@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.ProtocolException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -151,10 +152,33 @@ public class ApiClient {
         request("DELETE", path, null, null, 0);
     }
 
+    /**
+     * Puts the method on the request, whatever the HTTP library of the system
+     * happens to know.
+     *
+     * The `HttpURLConnection` of Java carries a **fixed list** of methods and
+     * answers with "Invalid HTTP method: PATCH" for anything outside it. The
+     * phone usually gets through with PATCH, because the HTTP library of
+     * Android knows it - but a plain Java does not, and a rename, a move, a
+     * star or a profile change would then die with an exception that has
+     * nothing to do with the account or with the server. Where the method is
+     * refused the request goes out as POST with the method it meant in
+     * `X-HTTP-Method-Override`, and the server turns it back into what was
+     * asked for.
+     */
+    static void setMethod(HttpURLConnection connection, String method) throws IOException {
+        try {
+            connection.setRequestMethod(method);
+        } catch (ProtocolException refused) {
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("X-HTTP-Method-Override", method);
+        }
+    }
+
     private HttpURLConnection open(String method, String path) throws IOException {
         URL url = new URL(baseUrl + path);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setRequestMethod(method);
+        setMethod(connection, method);
         connection.setConnectTimeout(20_000);
         connection.setReadTimeout(60_000);
         connection.setUseCaches(false);

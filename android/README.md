@@ -47,6 +47,9 @@ adb install -r skyvault-1.1.0.apk
   file manager; again **no permission** is needed (the scoped storage of Android does the work)
 * **Public links** - a link with an optional expiry, an optional password and an optional limit of
   downloads; the link can be revoked at any time
+* **HTTP verbs** - `HttpURLConnection` of Java refuses `PATCH` ("Invalid HTTP method: PATCH"), so
+  the client falls back to POST with `X-HTTP-Method-Override` and the server turns it back into
+  the verb that was meant: a rename, a move, a star and a profile change work on every system
 * **Resumable transfers** - an upload continues with the segments that the server already has, a
   download continues with a range request; the phone can be switched off in the middle
 * **Recovery** - a transfer that the death of the app interrupted (a swipe away, a phone that

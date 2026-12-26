@@ -344,9 +344,12 @@ jobs:
           set -o pipefail
           APK="$(ls android/dist/skyvault-*.apk | head -1)"
           echo "the package that is tested: $APK"
+          # the phone reaches the runner through 10.0.2.2; the test itself runs
+          # **on** the runner, where that address belongs to the emulator
           ADB="${ADB:-$(command -v adb)}" python3 android/tools/emulator_test.py \
             --apk "$APK" \
             --server http://10.0.2.2:8000 \
+            --api http://127.0.0.1:8000 \
             --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
             echo "::error::the app did not pass the test on the emulator"
             echo "::error::$(tail -40 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"

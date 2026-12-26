@@ -63,6 +63,22 @@ adb install -r skyvault-1.1.0.apk
 * **data and battery** - one transfer at a time and an optional switch that
   keeps the transfers on an unmetered network
 
+## What was fixed on the way to this build
+
+* **every action that patches something** — a rename, a move into a folder, a
+  star, a profile change. The `HttpURLConnection` of Java knows a fixed list of
+  methods and answers *"Invalid HTTP method: PATCH"*: the app now falls back to
+  POST with `X-HTTP-Method-Override`, which the server turns back into the
+  method that was meant (only for PATCH, PUT and DELETE, and only under
+  `/api/`).
+* **a transfer that the death of the app interrupted** stayed in the queue for
+  ever; it is now continued at the byte it stopped at, and the right to read
+  the picked file is taken as a *persistable* one, so a resumed upload can
+  still read its own file after a restart of the phone.
+* the pipeline no longer loses `adb` between the steps of a job, the harness
+  pushes the file of the test with the command that exists, and the download is
+  proven by comparing the **bytes** that come back with the bytes that left.
+
 ## The security of the app
 
 * the token of the account is encrypted with **AES/GCM** and a key of the

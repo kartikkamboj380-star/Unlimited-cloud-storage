@@ -195,10 +195,39 @@ def test_typing() -> None:
           "self.type_text(email" not in text and "self.type_text(password" not in text)
     check("what was typed is read back", "nothing was typed into" in text)
     check("the field is emptied before it is filled", '"67"' in text)
-    check("the keyboard is closed with the escape key and not with the back key",
-          "KEYCODE_ESCAPE" in text)
+    check("the keyboard is closed before the screen is trusted",
+          "KEYCODE_BACK" in text and "KEYCODE_ESCAPE" in text)
     check("a screen of the emulator is checked before it is kept",
           "looks_like_a_screen" in text)
+    check("the button of a dialog is looked for after the keyboard is closed",
+          text.count("KEYCODE_BACK") >= 2)
+    check("the screen is explained when an element is missing",
+          "screen_summary" in text)
+
+
+def test_two_addresses() -> None:
+    """The phone and the test do not see the backend at the same address.
+
+    `10.0.2.2` is the emulator's name for the computer it runs on. The test
+    process runs **on** that computer, where the address is `127.0.0.1` - and
+    asking `10.0.2.2` from there waits for nothing: "urlopen error timed out".
+    """
+    print("== two addresses for one backend")
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "emulator_test.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    test = harness.Test("http://10.0.2.2:8000", "/tmp/harness-addresses")
+    check("the app is sent to the address of the emulator",
+          test.server == "http://10.0.2.2:8000")
+    check("the test asks the backend of the computer it runs on",
+          test.local == "http://127.0.0.1:8000")
+    check("the address of the test can be given",
+          harness.Test("http://10.0.2.2:8000", "/tmp/harness-addresses",
+               api="http://127.0.0.1:9999").local == "http://127.0.0.1:9999")
+    check("what the test itself sends goes to the computer, not to the emulator",
+          "url = self.local + path" in text)
+    check("a download opened by the test uses the same address",
+          "{self.local}/api/public/shares/" in text)
 
 
 def test_api_assumptions() -> None:
@@ -222,12 +251,35 @@ def test_api_assumptions() -> None:
     check("the revoked link is checked by its flag", 'get("revoked")' in text)
 
 
+def test_http_verbs() -> None:
+    """PATCH is not in the list of methods that Java's own connection knows.
+
+    The app renames, moves and stars with PATCH, so the client has to fall back
+    to the tunnel that the server understands when the system refuses the
+    method - and the server has to accept the tunnel only for the three methods
+    it really exposes. `backend/tests/test_method_override.py` holds that half.
+    """
+    print("== the verbs of the client")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    client = os.path.join(root, "app", "src", "main", "java", "app", "skyvault",
+                          "android", "net", "ApiClient.java")
+    check("the source of the client is where it is said to be", os.path.isfile(client))
+    with open(client, encoding="utf-8") as handle:
+        text = handle.read()
+    check("the client does not hand PATCH to the connection blind",
+          "setMethod(connection, method)" in text)
+    check("the client knows the tunnel", "X-HTTP-Method-Override" in text)
+    check("the client catches the refusal of the method", "ProtocolException" in text)
+
+
 def main() -> int:
     test_row_action()
     test_find()
     test_push_command()
     test_adb_resolution()
     test_typing()
+    test_two_addresses()
+    test_http_verbs()
     test_api_assumptions()
     print()
     if failures:

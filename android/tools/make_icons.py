@@ -9,7 +9,6 @@ Usage:  python3 android/tools/make_icons.py
 """
 from __future__ import annotations
 
-import math
 import os
 import struct
 import zlib

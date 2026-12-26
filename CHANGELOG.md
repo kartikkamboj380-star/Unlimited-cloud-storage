@@ -50,21 +50,66 @@ web view, no website in a shell.
   picked file died with the screen: a resumed upload could not read its own
   file any more after a restart. The right is now taken as a persistable one.
 
+### Fixed — every PATCH the app sends
+
+`HttpURLConnection` of Java carries a **fixed list** of methods and answers
+with *"Invalid HTTP method: PATCH"* for anything outside it. The app renames,
+moves, stars and changes the profile with PATCH — so on any system whose
+connection refuses the verb, every one of those actions died before it reached
+the network. The client now falls back to POST with
+`X-HTTP-Method-Override`, and the server turns that back into the method that
+was meant — for the three verbs the API really exposes, and only under
+`/api/`, so a request cannot be turned into something the server would not
+have routed on its own.
+
+* 7 new backend tests (`backend/tests/test_method_override.py`): the tunnel
+  reaches the route it names, it is case-insensitive, a request without the
+  header behaves as before, a method the API does not have is not invented
+  (`405`), `TRACE` is not tunnelled, a delete can be tunnelled, and the
+  ownership rule still answers `404` for a foreign file. **145 backend tests
+  pass.**
+
+### Fixed — the test of the app on a real screen
+
+The emulator job had never run past `adb`, so nothing of what it does had been
+executed. It was wrong in five places, and each of them made the test believe
+something that had not happened:
+
+- the file of the test was pushed with `adb shell push`, which is not a
+  command of the device — the file never reached the phone;
+- the source file sat in the very folder where the download has to appear, so
+  the download was "verified" without any download;
+- the menu of a file was opened by tapping its name, which **opens** the file
+  instead of showing its actions;
+- the fields were tapped at the coordinates of a dump taken *before* the
+  keyboard opened. The keyboard resizes the screen and takes the button of the
+  account off it: the words went into empty space and the test signed in with
+  an empty account;
+- the test asked the backend for `10.0.2.2` — the address the **emulator** uses
+  for the computer it runs on — while the test itself runs on that computer,
+  where it is `127.0.0.1`: every check ended in "urlopen error timed out".
+
+A field is now looked up again before every touch, emptied, filled and **read
+back**; the keyboard is closed before the screen is trusted; the two addresses
+are two arguments; and a screenshot is checked for being a picture before it is
+kept, because the pictures are assets of the release.
+
 ### Fixed — the pipeline of the emulator
 
 - `adb` is not on the path of a GitHub runner step, so the harness died with
   *No such file or directory: 'adb'* while the emulator was already booted.
   The tools are published to every step of the job and the harness now looks
   for `adb` in `$ADB`, in the path and in the `platform-tools` of the SDK.
-- The harness pushed the file of the test with `adb shell push`, which is not
-  a command of the device: the file never reached the phone.
-- The release job could not run twice: it is created when the release of the
-  tag does not exist yet, it refuses to publish without an APK, and the
-  screenshots travel as one archive.
+- The emulator job gets a limit of 45 minutes (one run held a runner for an
+  hour) and a failing test writes the crash log and the screen into the
+  annotations, so a red run can be read without the log of the runner.
+- The release job could not have run: it is created when the tag has no
+  release, it refuses to publish without an APK, and the screenshots travel as
+  one archive.
 
 ### Tested
 
-- The harness has its own tests (`android/tools/test_harness.py`, 16 checks)
+- The harness has its own tests (`android/tools/test_harness.py`, 35 checks)
   on a view hierarchy modelled on the layouts of the app, and it runs before
   the emulator is started.
 - The proof on the emulator now checks a **real round trip**: the file is

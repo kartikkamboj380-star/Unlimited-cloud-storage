@@ -200,7 +200,7 @@ def create_app() -> FastAPI:
             CORSMiddleware,
             allow_origins=settings.cors_list,
             allow_methods=["GET", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "Range"],
+            allow_headers=["Authorization", "Content-Type", "Range", "X-HTTP-Method-Override"],
             expose_headers=["Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition"],
             max_age=600,
         )
@@ -222,6 +222,25 @@ def create_app() -> FastAPI:
         if response.headers.get("content-type", "").startswith("text/html"):
             response.headers.setdefault("Content-Security-Policy", build_csp(settings))
         return response
+
+    # The `HttpURLConnection` of Java only knows a fixed list of methods and
+    # refuses PATCH with "Invalid HTTP method: PATCH", so a native client that
+    # wants to patch sends the request as POST and names the method it meant in
+    # this header. Only the three methods the API really exposes are accepted,
+    # and only under /api/, so a request cannot be turned into something the
+    # server would not have routed on its own.
+    overridable = {"PATCH", "PUT", "DELETE"}
+
+    @app.middleware("http")
+    async def method_override(request: Request, call_next):
+        wanted = request.headers.get("x-http-method-override", "").strip().upper()
+        if (
+            request.method == "POST"
+            and wanted in overridable
+            and request.url.path.startswith("/api/")
+        ):
+            request.scope["method"] = wanted
+        return await call_next(request)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_request: Request, exc: StarletteHTTPException):

@@ -103,7 +103,19 @@ def resolve_adb(candidates: list[str] | None = None) -> str:
 class Adb:
     def __init__(self, serial: str | None = None):
         self.serial = serial
-        self.adb = resolve_adb()
+        self._path: str | None = None
+
+    @property
+    def adb(self) -> str:
+        """The tool, looked for the first time it is needed.
+
+        Looking for it in the constructor would make the class impossible to
+        build on a machine without an SDK - and the tests of this harness run
+        exactly there.
+        """
+        if self._path is None:
+            self._path = resolve_adb()
+        return self._path
 
     def run(self, *args: str, timeout: int = 120, check: bool = False) -> str:
         command = [self.adb]
@@ -273,6 +285,20 @@ def row_action(nodes: list[Node], text: str, action: str) -> Node | None:
     return None
 
 
+def screen_summary(nodes: list[Node], limit: int = 22) -> str:
+    """What the screen holds, for a log that has to explain a failure."""
+    parts = []
+    for node in nodes:
+        if not (node.rid or node.text or node.desc):
+            continue
+        short = node.rid.split("/")[-1] if node.rid else ""
+        words = (node.text or node.desc or "")[:24]
+        parts.append(f"{short or node.clazz.split('.')[-1]}={words!r}")
+        if len(parts) >= limit:
+            break
+    return " | ".join(parts) if parts else "(nothing was dumped)"
+
+
 def find_by_desc(adb: Adb, words: list[str]) -> Node | None:
     """Finds a button by what it says (the description of the button)."""
     for node in dump(adb):
@@ -297,9 +323,15 @@ def wait_for(adb: Adb, timeout: float = 30, **criteria) -> Node | None:
 # ------------------------------------------------------------------ the app
 
 class Test:
-    def __init__(self, adb: Adb, server: str, out: str):
-        self.adb = adb
+    def __init__(self, server: str, out: str, api: str | None = None,
+                 adb: Adb | None = None):
+        self.adb = adb or Adb()
         self.server = server.rstrip("/")
+        # 10.0.2.2 is the address the **emulator** uses to reach the computer
+        # it runs on. The test itself runs on that computer, where the address
+        # is 127.0.0.1 - asking 10.0.2.2 from there waits for nothing and ends
+        # in "urlopen error timed out".
+        self.local = (api or self.server).replace("10.0.2.2", "127.0.0.1").rstrip("/")
         self.out = out
         os.makedirs(out, exist_ok=True)
         self.step = 0
@@ -379,9 +411,37 @@ class Test:
             after = wait_for(self.adb, timeout=10, rid=rid)
             if after is not None and (text in after.text
                                       or len(after.text) >= len(text)):
+                shown = after.text if text in after.text else "•" * len(text)
+                print(f"  {rid}: {shown!r}")
                 return
+            print(f"  {rid} still holds {(after.text if after else '(no field)')!r}")
             time.sleep(0.6)
         raise RuntimeError(f"nothing was typed into {rid}")
+
+    def fill_login(self) -> None:
+        """Fills the screen of the sign in, with the keyboard out of the way.
+
+        The keyboard is the whole difficulty: it opens under the field that was
+        touched last, the screen of the phone resizes with it, and the button
+        that makes an account - the last one of the screen - is simply not on
+        it any more. The escape key does not always reach an input method; the
+        back key does, and the back key also leaves the screen when no keyboard
+        is open, so the screen is made again when that happens. Every word is
+        read back before it is believed.
+        """
+        for attempt in range(3):
+            self.adb.shell(
+                f"am start -W -n {PACKAGE}/.MainActivity --es server {self.server}")
+            time.sleep(2)
+            if wait_for(self.adb, timeout=40, rid="signIn") is None:
+                continue
+            self.type_text("email", EMAIL)
+            self.type_text("password", PASSWORD)
+            self.adb.shell("input keyevent KEYCODE_BACK")
+            time.sleep(1.2)
+            if wait_for(self.adb, timeout=12, rid="email") is not None:
+                return
+        raise RuntimeError("the screen of the sign in could not be filled")
 
     def hide_keyboard(self) -> None:
         """Closes the keyboard, without leaving the screen.
@@ -488,7 +548,7 @@ class Test:
 
     def api(self, path: str, method: str = "GET", body: dict | None = None,
             token: str | None = None) -> dict:
-        url = self.server + path
+        url = self.local + path
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(url, data=data, method=method)
         request.add_header("Content-Type", "application/json")
@@ -513,19 +573,19 @@ class Test:
             raise RuntimeError("the sign in screen did not appear")
         self.screenshot("login")
 
-        if wait_for(self.adb, timeout=30, rid="email") is None:
-            raise RuntimeError("the fields of the sign in did not appear")
-        self.type_text("email", EMAIL)
-        self.type_text("password", PASSWORD)
-        self.hide_keyboard()
+        self.fill_login()
+        self.screenshot("login-filled")
 
         # the button that makes an account is the last one of the screen, and
-        # the screen scrolls - so it is looked for, then scrolled to
+        # while the keyboard is up it is not on the screen at all - which is
+        # what fill_login has just taken care of
         register = wait_for(self.adb, timeout=15, rid="register")
         if register is None:
             self.adb.shell("input swipe 540 1700 540 700 300")
             time.sleep(1.2)
             register = wait_for(self.adb, timeout=15, rid="register")
+        if register is None:
+            print("  what the screen shows: " + screen_summary(dump(self.adb)))
 
         made = False
         if register is not None:
@@ -542,9 +602,7 @@ class Test:
                          {"email": EMAIL, "password": PASSWORD, "name": "tester"})
             except urllib.error.HTTPError:
                 pass  # the account is there already
-            self.type_text("email", EMAIL)
-            self.type_text("password", PASSWORD)
-            self.hide_keyboard()
+            self.fill_login()
             sign_in = wait_for(self.adb, timeout=20, rid="signIn")
             if sign_in is None:
                 raise RuntimeError("the screen of the sign in is gone")
@@ -704,7 +762,7 @@ class Test:
         if public.get("name") != FILE_NAME:
             raise RuntimeError(f"the public link is not for the file: {public}")
         request = urllib.request.Request(
-            f"{self.server}/api/public/shares/{created['token']}/download")
+            f"{self.local}/api/public/shares/{created['token']}/download")
         with urllib.request.urlopen(request, timeout=120) as response:
             served = response.read()
         if len(served) != FILE_SIZE:
@@ -742,12 +800,17 @@ class Test:
             self.adb.shell("input keyevent KEYCODE_MOVE_END")
             # the field comes back with the previous word in it, so it is
             # emptied with as many keys as it has characters
-            if previous:
-                self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 2)))
+            self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 4)))
             self.adb.shell(f"input text '{query}'")
-            time.sleep(0.5)
-            ok = wait_for(self.adb, timeout=20, text="OK", clickable=True)
+            time.sleep(0.8)
+            # the keyboard is closed before the button is looked for: while it
+            # is up, the button bar of the dialog is not on the screen - the
+            # same trap that hid the button of the account on the sign in
+            self.adb.shell("input keyevent KEYCODE_BACK")
+            time.sleep(1.2)
+            ok = wait_for(self.adb, timeout=25, text="OK", clickable=True)
             if ok is None:
+                print("  what the screen shows: " + screen_summary(dump(self.adb)))
                 raise RuntimeError("the dialog of the search has no button")
             self.tap(ok)
             time.sleep(2)
@@ -828,12 +891,15 @@ class Test:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apk", required=True)
-    parser.add_argument("--server", default="http://10.0.2.2:8000")
+    parser.add_argument("--server", default="http://10.0.2.2:8000",
+                    help="the address of the backend **as the phone sees it**")
+    parser.add_argument("--api", default=None,
+                    help="the address of the backend as the test sees it (default: --server, with 10.0.2.2 read as 127.0.0.1)")
     parser.add_argument("--out", default="android/build/screenshots")
     parser.add_argument("--serial", default=None)
     args = parser.parse_args()
 
-    test = Test(Adb(args.serial), args.server, args.out)
+    test = Test(args.server, args.out, api=args.api, adb=Adb(args.serial))
     try:
         test.run(args.apk)
     except Exception as exc:  # noqa: BLE001
