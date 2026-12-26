@@ -87,6 +87,20 @@ with TelegramClient(StringSession(), api_id, api_hash) as c:
 EOF
 ```
 
+## Two upload paths
+
+| | Path | Bytes through the server | Resumable | Use it when |
+| --- | --- | --- | --- | --- |
+| **Relay** (default) | device → app server → Telegram | yes (streamed, never buffered) | yes, per segment | you do not want to give the app your Telegram account |
+| **Direct** | device → Telegram (MTProto over WebSocket) | **no** | per document | you connect your own Telegram account - the server only registers the finished documents |
+
+The direct mode needs a Telegram account of your own: the app brokers the
+login (the Telegram API credentials never leave the server), creates a
+**private channel for your account** and hands you a single use invite link.
+Your device posts the documents into that channel, so a member of the channel
+can only ever see the files of that one account - the isolation between the
+accounts is preserved.
+
 ## Architecture
 
 ```
@@ -124,8 +138,8 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · deployment guide: [`d
 
 | Workflow | What it does |
 | --- | --- |
-| **CI** (`ci.yml`) | ruff lint · **106 pytest tests** · frontend build + vitest · Docker image build · in-container smoke test and the **41-check end-to-end suite** (mock storage) · multi-chunk test with a 4 MiB part size |
-| **Deploy & Verify** (`deploy.yml`) | builds & publishes `ghcr.io/<owner>/<repo>:latest` → **pulls the published image and runs a real end-to-end verification against Telegram with your secrets** (multi-chunk upload → sha256-verified download → range → resumable upload → resume-after-interruption → isolation → share → cleanup) → publishes an **encrypted** deployment payload → checks that the public deployment answers · optional SSH deploy when `SSH_HOST`/`SSH_USER`/`SSH_KEY` secrets are added |
+| **CI** (`ci.yml`) | ruff lint · **114 pytest tests** · frontend build + vitest · Docker image build · in-container smoke test and the **41-check end-to-end suite** (mock storage) · multi-chunk test with a 4 MiB part size |
+| **Deploy & Verify** (`deploy.yml`) | builds & publishes `ghcr.io/<owner>/<repo>:latest` → **pulls the published image and runs a real end-to-end verification against Telegram with your secrets** (multi-chunk upload → sha256-verified download → range → resumable upload → resume-after-interruption → isolation → share → cleanup) → **uploads a file straight into Telegram without the server (direct mode proof)** → publishes an **encrypted** deployment payload → checks that the public deployment answers · optional SSH deploy when `SSH_HOST`/`SSH_USER`/`SSH_KEY` secrets are added |
 
 Secrets are used only as container environment variables and are never logged or echoed. The deployment payload that is transferred to a host is encrypted with RSA-OAEP for the host's public key — the repository only ever contains ciphertext.
 

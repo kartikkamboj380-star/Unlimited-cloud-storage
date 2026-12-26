@@ -47,6 +47,31 @@ The server is a **stream**, never a buffer: it never writes an upload to disk an
 
 `POST /api/files/upload` (single shot) is still available and uses the same streaming engine.
 
+## The direct upload path (device -> Telegram)
+
+The relay path is the default, but the browser can also talk to Telegram
+itself:
+
+1. The user enters the phone number of their Telegram account. The **server
+   brokers the login** (`auth.sendCode` / `auth.signIn`, plus the two factor
+   password) with its own api id/hash, so the credentials never reach the
+   browser. The resulting session is handed to the browser once.
+2. The storage account creates a **private channel for that account** (with a
+   single use invite link). The browser joins it with the user's own account,
+   so the channel contains exactly two members: the storage account and the
+   owner. The isolation between the accounts is therefore preserved.
+3. The browser uploads the file to that channel over MTProto (WebSocket
+   transport) in 512 KiB parts and posts it as a document with the same
+   recovery caption as the relay path.
+4. `POST /api/uploads/direct/commit` verifies every document (it must exist
+   in the channel and have the announced size) and registers it in the
+   catalogue. The `file_parts` rows remember the channel, so the download,
+   the trash and the purge work for these files as well.
+
+The bytes never touch the application server in this mode. The Telegram
+library is only downloaded by the browser when the mode is used, so the
+regular bundle stays small.
+
 ## Download pipeline (speed + correctness)
 
 1. Range-aware HTTP endpoint (single-range 206s; `Accept-Ranges: bytes`) enables video seeking and resumable managers.
@@ -68,4 +93,5 @@ The server is a **stream**, never a buffer: it never writes an upload to disk an
 
 - The design target is a small VPS (1–2 cores, 1–2 GB RAM) with a single process; asyncio + parallel MTProto connections saturate most links.
 - SQLite WAL comfortably serves the metadata workload of this design. For multi-node scale you would swap to Postgres (SQLAlchemy makes this a one-line engine change) and move the Telegram session behind an internal transfer service — deliberately out of scope here to stay lightweight and honest.
-- The backend has to stay in the data path: MTProto needs the account's auth key, which must never be handed to a browser. The backend therefore keeps no copy of the data and can be restarted at any time without losing an upload.
+- In the **relay** mode the backend stays in the data path: MTProto needs the storage account's auth key, which must never be handed to a browser. The backend keeps no copy of the data and can be restarted at any time without losing an upload.
+- In the **direct** mode the backend is out of the data path, but the user has to give the app their own Telegram account (the session stays in the browser) and their account has to be a member of the private channel of the account.

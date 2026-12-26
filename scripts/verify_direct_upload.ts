@@ -44,7 +44,7 @@ async function main(): Promise<void> {
     apiId,
     apiHash,
     {
-      connection: WebSocketTransport,
+      transport: new WebSocketTransport(),
       connectionRetries: 2,
       requestRetries: 2,
       baseLogger: new Logger("info"),
