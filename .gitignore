@@ -31,3 +31,6 @@ Thumbs.db
 .vscode/
 *.swp
 frontend/tsconfig.tsbuildinfo
+
+# node (verification scripts)
+node_modules/
