@@ -40,7 +40,25 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - name: Prepare the Android SDK
+        run: |
+          set -e
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          ls "${ANDROID_HOME}/build-tools" 2>/dev/null || true
+          ls "${ANDROID_HOME}/platforms" 2>/dev/null || true
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+          echo "::group::the SDK of the runner"
+          ls "${ANDROID_HOME}/build-tools" "${ANDROID_HOME}/platforms"
+          echo "::endgroup::"
+          if [ ! -d "${ANDROID_HOME}/platforms/android-34" ]; then
+            echo "::error::the platform android-34 is missing"
+            exit 1
+          fi
 
       - name: Get bundletool
         run: |
@@ -51,12 +69,23 @@ jobs:
       - name: Build the APK and the AAB
         env:
           BUNDLETOOL: ${{ env.BUNDLETOOL }}
-        run: android/build.sh --bundle
+        run: |
+          set -o pipefail
+          android/build.sh --bundle 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            echo "::error::the build of the package failed"
+            tail -60 "$RUNNER_TEMP/build.log"
+            exit 1
+          }
 
       - name: Check the signature of the package
         run: |
+          set -o pipefail
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs \
-            android/dist/skyvault-${{ env.VERSION }}.apk
+            android/dist/skyvault-${{ env.VERSION }}.apk 2>&1 | tee "$RUNNER_TEMP/signature.log" || {
+            echo "::error::the signature of the package is not valid"
+            cat "$RUNNER_TEMP/signature.log"
+            exit 1
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -80,8 +109,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install the backend
         run: pip install -r backend/requirements.txt
 
@@ -100,8 +127,8 @@ jobs:
             fi
             sleep 2
           done
-          echo "the backend did not start"
-          cat "$RUNNER_TEMP/backend.log"
+          echo "::error::the backend did not start"
+          tail -40 "$RUNNER_TEMP/backend.log"
           exit 1
 
       - name: Build the package
@@ -115,15 +142,24 @@ jobs:
           profile: pixel_5
           disable-animations: true
           script: |
+            set -o pipefail
             python3 android/tools/emulator_test.py \
               --apk android/dist/skyvault-1.1.0.apk \
               --server http://10.0.2.2:8000 \
-              --out android/build/screenshots
+              --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
+              echo "::error::the app did not pass the test on the emulator"
+              tail -80 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            }
 
-      - name: Show what the emulator logged
+      - name: Upload the log of the emulator
         if: always()
-        run: |
-          adb logcat -d -b crash | tail -60 || true
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyvault-emulator-log
+          path: ${{ runner.temp }}/emulator.log
+          retention-days: 7
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()
