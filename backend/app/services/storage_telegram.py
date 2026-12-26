@@ -151,6 +151,19 @@ class _TgPartHandle(PartHandle):
         self.dc_id = dc_id
 
 
+class _Md5Digest:
+    """Adapter that lets a pre-computed digest be used like a hashlib object."""
+
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+
+    def hexdigest(self) -> str:
+        return self._raw.hex()
+
+    def digest(self) -> bytes:
+        return self._raw
+
+
 class TelegramChunkWriter(ChunkWriter):
     """Streams one chunk (= one Telegram document) into the storage channel.
 
@@ -175,7 +188,9 @@ class TelegramChunkWriter(ChunkWriter):
         self._small = chunk_size <= SMALL_FILE_LIMIT
         self._file_id = int(state.token) if state else generate_random_long()
         self._written = state.size if state else 0
+        self._dispatched = state.size if state else 0
         self._blocks = state.blocks if state else 0
+        self._buffer = bytearray()
         self._md5 = hashlib.md5()
         self._pending: set[asyncio.Task] = set()
         self._sem = asyncio.Semaphore(max(1, storage.workers))
@@ -206,21 +221,25 @@ class TelegramChunkWriter(ChunkWriter):
             await asyncio.gather(*list(self._pending), return_exceptions=False)
 
     async def write(self, data: bytes) -> None:
+        """Accept bytes of the chunk.
+
+        Telegram expects the parts of a file to be exactly ``PART_BLOCK``
+        bytes (except the very last one), so the incoming bytes are buffered
+        until a full block is available. Sending the network chunks as they
+        arrive would make Telegram assemble the file in the wrong order and
+        the MD5 check of small files would fail.
+        """
         if self._finished:
             raise StorageError("chunk already finished")
         if not data:
             return
         self._md5.update(data)
-        offset = 0
-        view = memoryview(data)
-        while offset < len(view):
-            room = PART_BLOCK - (self._written % PART_BLOCK)
-            if room == 0:
-                room = PART_BLOCK
-            take = min(room, len(view) - offset)
-            block = bytes(view[offset : offset + take])
-            offset += take
-            self._written += take
+        self._written += len(data)
+        self._buffer.extend(data)
+        while len(self._buffer) >= PART_BLOCK:
+            block = bytes(self._buffer[:PART_BLOCK])
+            del self._buffer[:PART_BLOCK]
+            self._dispatched += PART_BLOCK
             await self._dispatch(block)
 
     async def _dispatch(self, block: bytes) -> None:
@@ -245,17 +264,24 @@ class TelegramChunkWriter(ChunkWriter):
 
     # ----------------------------------------------------------------- finish
 
-    async def finish(self) -> int:
+    async def finish(self, digest: bytes | None = None) -> int:
         if self._finished:
             raise StorageError("chunk already finished")
+        if self._buffer:
+            # the last part of the file is allowed to be shorter
+            block = bytes(self._buffer)
+            self._buffer.clear()
+            self._dispatched += len(block)
+            await self._dispatch(block)
         if self._pending:
             await asyncio.gather(*list(self._pending), return_exceptions=False)
         name = f"part-{self._index:04d}.bin"
         caption = self._st._caption(self._meta)  # noqa: SLF001
         try:
             if self._small:
+                md5 = _Md5Digest(digest) if digest is not None else self._md5
                 input_file: Any = InputSizedFile(
-                    self._file_id, self._part_count, name, self._md5, self._written
+                    self._file_id, self._part_count, name, md5, self._written
                 )
             else:
                 input_file = types.InputFileBig(self._file_id, self._part_count, name)
@@ -267,6 +293,12 @@ class TelegramChunkWriter(ChunkWriter):
             ) from exc
         self._finished = True
         return int(msg.id)
+
+    @property
+    def requires_digest(self) -> bool:
+        """Telegram verifies the MD5 of every chunk that is <= 10 MiB."""
+        return self._small
+
 
     async def abort(self) -> None:
         for task in list(self._pending):

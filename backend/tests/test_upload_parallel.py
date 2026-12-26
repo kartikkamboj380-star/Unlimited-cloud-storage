@@ -95,6 +95,18 @@ async def _write_chunk(storage: TelegramStorage, pool: RecordingPool, data: byte
     return writer
 
 
+async def _write_and_finish(
+    storage: TelegramStorage, pool: RecordingPool, data: bytes, digest: bytes | None = None
+):
+    """Stream ``data`` through the chunk writer and finalise the chunk."""
+    client = FakeClient(dc_id=2)
+    storage._client = client  # type: ignore[assignment]
+    storage._entity = "channel"
+    writer = await _write_chunk(storage, pool, data)
+    await writer.finish(digest)
+    return writer, client
+
+
 async def test_md5_matches_file_byte_order(tmp_path, monkeypatch):
     """The checksum must match the file even when blocks finish out of order."""
     storage = _storage(tmp_path)
@@ -111,7 +123,7 @@ async def test_uploaded_parts_reassemble_into_the_original_file(tmp_path):
     storage = _storage(tmp_path)
     data = os.urandom(2 * PART_BLOCK + 999)
     pool = RecordingPool(slow_first=True)
-    await _write_chunk(storage, pool, data)
+    await _write_and_finish(storage, pool, data)
 
     parts: dict[int, bytes] = {}
     for request in pool.requests:
@@ -121,18 +133,49 @@ async def test_uploaded_parts_reassemble_into_the_original_file(tmp_path):
     assert b"".join(parts[index] for index in sorted(parts)) == data
 
 
+async def test_parts_are_aligned_to_the_mtproto_block_size(tmp_path):
+    """Telegram only accepts 512 KiB parts (the last one may be shorter).
+
+    The bytes arrive from the network in arbitrary sized pieces - they have to
+    be re-assembled into full blocks, otherwise Telegram stores a file whose
+    checksum does not match.
+    """
+    storage = _storage(tmp_path)
+    data = os.urandom(2 * PART_BLOCK + 1234)
+    pool = RecordingPool()
+    await _write_and_finish(storage, pool, data)
+
+    assert len(pool.requests) == 3
+    assert [len(r.bytes) for r in pool.requests] == [PART_BLOCK, PART_BLOCK, 1234]
+    assert [r.file_part for r in pool.requests] == [0, 1, 2]
+
+
 async def test_small_files_use_the_three_argument_request(tmp_path):
     """SaveFilePartRequest takes (file_id, file_part, bytes) - no part count."""
     storage = _storage(tmp_path)
     data = os.urandom(1024)
     pool = RecordingPool()
-    await _write_chunk(storage, pool, data)
+    await _write_and_finish(storage, pool, data)
 
     assert len(pool.requests) == 1
     request = pool.requests[0]
     assert isinstance(request, functions.upload.SaveFilePartRequest)
     assert request.bytes == data
     assert request.file_part == 0
+
+
+async def test_small_chunk_is_stored_with_the_precomputed_checksum(tmp_path):
+    """A chunk that spans several segments is hashed by the upload service."""
+    storage = _storage(tmp_path)
+    data = os.urandom(4096)
+    pool = RecordingPool()
+    digest = hashlib.md5(data).digest()
+    _, client = await _write_and_finish(storage, pool, data, digest=digest)
+
+    sent = client.sent[0]["file"]
+    assert sent.md5 == digest
+    assert sent.size == len(data)
+    assert sent.parts == 1
 
 
 async def test_large_files_use_the_big_request_variant(tmp_path):
@@ -160,10 +203,23 @@ async def test_stream_never_buffers_the_whole_chunk(tmp_path):
     for offset in range(0, len(data), PART_BLOCK):
         await writer.write(data[offset : offset + PART_BLOCK])
     await writer.sync()
-    # the writer keeps no copy of the payload - only the block counter
+    # the writer keeps no copy of the payload - at most one block is buffered
     assert writer._written == len(data)
-    assert not hasattr(writer, "_buffer") or writer._buffer is None
+    assert len(writer._buffer) <= PART_BLOCK
     assert len(pool.requests) == 4
+
+
+async def test_small_chunks_require_a_checksum(tmp_path):
+    """Telegram verifies the MD5 of every chunk that is <= 10 MiB."""
+    storage = _storage(tmp_path)
+    pool = RecordingPool()
+    small = await _write_chunk(storage, pool, os.urandom(1024))
+    assert small.requires_digest is True
+
+    storage2 = _storage(tmp_path)
+    pool2 = RecordingPool()
+    big = await _write_chunk(storage2, pool2, os.urandom(11 * 1024 * 1024))
+    assert big.requires_digest is False
 
 
 async def test_file_migrate_error_reuploads_on_the_requested_dc(tmp_path, monkeypatch):
