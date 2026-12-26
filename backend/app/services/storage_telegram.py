@@ -441,18 +441,58 @@ class TelegramStorage(StorageBackend):
             pool = None
         if pool is None:
             return await self._sequential_read(handle, offset, length)
-        request = functions.upload.GetFileRequest(location=tg.loc, offset=offset, limit=length)
         try:
-            data = await pool.send(request)
-        except (FileReferenceExpiredError, FileMigrateError):
+            data = await self._get_file(pool, tg, offset, length)
+        except FileReferenceExpiredError:
+            # the file reference expired: fetch the message again and retry
             fresh = await self.open_part(tg.ref)
             tg.loc = fresh.loc  # type: ignore[attr-defined]
             tg.dc_id = fresh.dc_id  # type: ignore[attr-defined]
             pool = await self._pool_for_dc(tg.dc_id)
-            data = await pool.send(
-                functions.upload.GetFileRequest(location=tg.loc, offset=offset, limit=length)
-            )
+            data = await self._get_file(pool, tg, offset, length)
+        except FileMigrateError as exc:
+            # the file lives in another data centre: continue there
+            new_dc = int(exc.new_dc)
+            log.info("Telegram asked for DC %s while downloading; continuing there", new_dc)
+            tg.dc_id = new_dc  # type: ignore[attr-defined]
+            pool = await self._pool_for_dc(new_dc)
+            data = await self._get_file(pool, tg, offset, length)
         return data
+
+    async def _get_file(self, pool: _SenderPool, tg: _TgPartHandle, offset: int, length: int) -> bytes:
+        """Fetch a block from Telegram and return its raw bytes."""
+        request = functions.upload.GetFileRequest(location=tg.loc, offset=offset, limit=length)
+        result = await pool.send(request)
+        if isinstance(result, types.upload.FileCdnRedirect):
+            result = await self._get_cdn_file(result, offset, length)
+        if isinstance(result, types.upload.File):
+            return bytes(result.bytes)
+        if isinstance(result, (bytes, bytearray)):
+            return bytes(result)
+        raise StorageError(f"unexpected telegram file response: {type(result).__name__}")
+
+    async def _get_cdn_file(self, redirect: Any, offset: int, length: int) -> bytes:
+        """Download a block that Telegram redirected to a CDN."""
+        client = self._client
+        assert client is not None
+        try:
+            cdn_client = await client._get_cdn_client(redirect)  # noqa: SLF001
+        except Exception as exc:  # noqa: BLE001
+            raise StorageError(f"could not reach the Telegram CDN: {exc}") from exc
+        request = functions.upload.GetCdnFileRequest(
+            file_token=redirect.file_token, offset=offset, limit=length
+        )
+        result = await cdn_client(request)
+        if isinstance(result, types.upload.CdnFileReuploadNeeded):
+            await cdn_client(
+                functions.upload.ReuploadCdnFileRequest(
+                    file_token=redirect.file_token, request_token=result.request_token
+                )
+            )
+            result = await cdn_client(request)
+        if isinstance(result, types.upload.File):
+            return bytes(result.bytes)
+        raise StorageError("unexpected telegram CDN file response")
 
     async def _sequential_read(self, handle: PartHandle, offset: int, length: int) -> bytes:
         assert self._client is not None

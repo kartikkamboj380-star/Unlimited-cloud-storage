@@ -20,6 +20,8 @@ from .storage_base import StorageBackend, StorageError
 
 log = logging.getLogger("skyvault.files")
 
+CHUNK_ALIGN = 4096  # Telegram requires offset and limit to be multiples of 4096
+
 
 @dataclass(frozen=True)
 class _BlockPlan:
@@ -31,8 +33,15 @@ class _BlockPlan:
 
 
 def plan_blocks(parts: list[FilePart], start: int, end: int, block_size: int) -> list[_BlockPlan]:
-    """Map a global [start, end] byte range onto per-part aligned fetch blocks."""
+    """Map a global [start, end] byte range onto per-part aligned fetch blocks.
+
+    Telegram's ``upload.getFile`` only accepts an offset and a limit that are
+    multiples of 4096 bytes, so every request is aligned; the requested length
+    is rounded *up* to the next multiple of 4096 and Telegram clamps the
+    answer to the end of the file.
+    """
     plans: list[_BlockPlan] = []
+    block = max(CHUNK_ALIGN, (block_size // CHUNK_ALIGN) * CHUNK_ALIGN)
     gpos = 0
     for part in sorted(parts, key=lambda p: p.idx):
         psize = part.size
@@ -44,10 +53,12 @@ def plan_blocks(parts: list[FilePart], start: int, end: int, block_size: int) ->
         e = min(end, p_end)
         off = s - p_start
         remaining = e - s + 1
-        fetch_off = (off // 4096) * 4096
+        fetch_off = (off // CHUNK_ALIGN) * CHUNK_ALIGN
         trim = off - fetch_off
         while remaining > 0:
-            fetch_len = min(block_size, psize - fetch_off)
+            needed = trim + remaining
+            # round the request up to the next 4096 byte boundary
+            fetch_len = min(block, ((needed + CHUNK_ALIGN - 1) // CHUNK_ALIGN) * CHUNK_ALIGN)
             if fetch_len <= 0:
                 break
             take = min(fetch_len - trim, remaining)
