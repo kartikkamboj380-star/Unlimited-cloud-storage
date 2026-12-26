@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
+import { directEnabled } from "../lib/telegram/session";
+import { downloadDirectFile } from "../lib/telegram/directDownload";
 import type { FileItem, FileList as FileListType, Folder } from "../lib/types";
 import { useStore } from "../store";
 import FileList, { type FileActions } from "../components/FileList";
@@ -100,6 +102,25 @@ export default function Drive({ mode = "files" }: { mode?: Mode }) {
   const [newFolderParent, setNewFolderParent] = useState<string | null | undefined>(undefined);
   const [dragOver, setDragOver] = useState(false);
   const dropDepth = useRef(0);
+  // progress of a running direct download (file id -> loaded/total)
+  const [downloadProgress, setDownloadProgress] = useState<
+    Record<string, { loaded: number; total: number }>
+  >({});
+
+  const setProgress = useCallback(
+    (fileId: string, loaded: number | null, total: number | null) => {
+      setDownloadProgress((current) => {
+        if (loaded === null || total === null) {
+          if (!(fileId in current)) return current;
+          const next = { ...current };
+          delete next[fileId];
+          return next;
+        }
+        return { ...current, [fileId]: { loaded, total } };
+      });
+    },
+    []
+  );
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -184,18 +205,44 @@ export default function Drive({ mode = "files" }: { mode?: Mode }) {
 
   const actions: FileActions = {
     onPreview: (f) => setPreview(f),
-    onDownload: (f) => {
-      // native streaming download via single-use ticket (works for 10GB files)
-      api<{ ticket: string; url: string }>(`/files/${f.id}/download-ticket`, { method: "POST" })
-        .then(({ ticket, url }) => {
-          const a = document.createElement("a");
-          a.href = `${url}?ticket=${encodeURIComponent(ticket)}`;
-          a.download = f.name;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-        })
-        .catch((e) => toast("error", e instanceof Error ? e.message : "Download failed"));
+    onDownload: async (f) => {
+      // 1) direct: the device pulls the bytes straight out of Telegram, the
+      //    server transfers nothing at all
+      if (directEnabled()) {
+        try {
+          const result = await downloadDirectFile(f.id, {
+            onProgress: (loaded, total) => setProgress(f.id, loaded, total),
+          });
+          if (result) {
+            toast(
+              "success",
+              `Downloaded straight from Telegram - the server transferred 0 bytes${
+                result.verified ? " (checksum verified)" : ""
+              }`
+            );
+            return;
+          }
+        } catch (e) {
+          toast("info", `Direct download failed (${e instanceof Error ? e.message : "unknown"}) - using the server`);
+        } finally {
+          setProgress(f.id, null, null);
+        }
+      }
+      // 2) fallback: native streaming download via single-use ticket
+      try {
+        const { ticket, url } = await api<{ ticket: string; url: string }>(
+          `/files/${f.id}/download-ticket`,
+          { method: "POST" }
+        );
+        const a = document.createElement("a");
+        a.href = `${url}?ticket=${encodeURIComponent(ticket)}`;
+        a.download = f.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (e) {
+        toast("error", e instanceof Error ? e.message : "Download failed");
+      }
     },
     onShare: (f) => setShareFile(f),
     onRename: (f) => setRenameFile(f),
@@ -467,6 +514,7 @@ export default function Drive({ mode = "files" }: { mode?: Mode }) {
           trashMode={mode === "trash"}
           selection={selection}
           setSelection={setSelection}
+          progress={downloadProgress}
         />
       )}
 

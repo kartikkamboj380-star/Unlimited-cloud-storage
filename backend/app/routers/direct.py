@@ -13,6 +13,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from ..deps import Db, SettingsDep, StorageDep, UserDep, require_storage_ready
 from ..models import File, FilePart, User, new_id
@@ -253,6 +254,74 @@ async def commit(
         )
         await db.commit()
         return {"file": _file_out(file_row)}
+
+
+class DirectDownloadPart(BaseModel):
+    index: int = Field(ge=0)
+    message_id: int
+    size: int = Field(ge=0)
+
+
+@router.get("/download/{file_id}")
+async def download_plan(file_id: str, request: Request, user: UserDep):
+    """Describe how the device can pull a file straight out of Telegram.
+
+    The answer contains nothing but catalogue data (which document lives in
+    which message of which channel). The bytes travel from the account of the
+    user to their device - the server never sees them.
+
+    A file that is not stored in the private channel of the caller (for
+    example a file that was uploaded through the server) is answered with
+    ``409`` so that the client can fall back to the relayed download.
+    """
+    async with Db(request) as db:
+        file_row = await db.get(File, file_id)
+        if file_row is None or file_row.owner_id != user.id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+        if file_row.status != "ready":
+            raise HTTPException(status.HTTP_409_CONFLICT, "the file is not ready")
+        owner = await db.get(User, user.id)
+        chat_id = owner.telegram_chat_id if owner else None
+        if not chat_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "this file is not stored in your private channel",
+            )
+        parts = (
+            await db.execute(
+                select(FilePart).where(FilePart.file_id == file_id).order_by(FilePart.idx)
+            )
+        ).scalars().all()
+        if not parts:
+            raise HTTPException(status.HTTP_409_CONFLICT, "the file has no stored parts")
+        if any(int(part.chat_id or 0) != int(chat_id) for part in parts):
+            # the account of the user is not a member of the channel that holds
+            # this file - it cannot read it, so it must not be told about it
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "this file is not stored in your private channel",
+            )
+        total = sum(int(part.size) for part in parts)
+        if total != int(file_row.size):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "the catalogue of this file is inconsistent"
+            )
+        return {
+            "file_id": file_row.id,
+            "name": file_row.name,
+            "mime": file_row.mime,
+            "size": int(file_row.size),
+            "sha256": file_row.sha256,
+            "chat_id": int(chat_id),
+            "parts": [
+                {
+                    "index": int(part.idx),
+                    "message_id": int(part.ref),
+                    "size": int(part.size),
+                }
+                for part in parts
+            ],
+        }
 
 
 async def _verify_parts(storage, chat_id: int, parts: list[DirectPart]) -> list[dict]:

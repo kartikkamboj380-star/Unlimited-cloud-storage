@@ -178,6 +178,7 @@ export default function FileList({
   trashMode,
   selection,
   setSelection,
+  progress,
 }: {
   files: FileItem[];
   actions: FileActions;
@@ -185,6 +186,8 @@ export default function FileList({
   trashMode: boolean;
   selection: Set<string>;
   setSelection: (s: Set<string>) => void;
+  /** Progress of running direct downloads (file id -> loaded/total). */
+  progress?: Record<string, { loaded: number; total: number }>;
 }) {
   const [menu, setMenu] = useState<{ f: FileItem; x: number; y: number } | null>(null);
 
@@ -240,6 +243,19 @@ export default function FileList({
                 {f.name}
               </div>
               <div className="mt-0.5 text-xs text-slate-500">{formatBytes(f.size)}</div>
+              {progress?.[f.id] && (
+                <div className="mt-1 h-1 w-full overflow-hidden rounded bg-slate-200 dark:bg-slate-700">
+                  <div
+                    className="h-full bg-brand-500 transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round((progress[f.id].loaded / Math.max(1, progress[f.id].total)) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
               {f.starred && !trashMode && (
                 <Star size={13} className="absolute right-2 top-2 fill-amber-400 text-amber-400" />
               )}
@@ -294,6 +310,29 @@ export default function FileList({
                   {KIND_LABELS[fileKind(f.mime)]}
                   {ext(f.name) ? ` · ${ext(f.name)}` : ""}
                 </div>
+                {progress?.[f.id] && (
+                  <div className="mt-1 flex items-center gap-2">
+                    <div className="h-1 w-24 overflow-hidden rounded bg-slate-200 dark:bg-slate-700">
+                      <div
+                        className="h-full bg-brand-500 transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (progress[f.id].loaded / Math.max(1, progress[f.id].total)) * 100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <span className="text-[11px] tabular-nums text-slate-500">
+                      {Math.round(
+                        (progress[f.id].loaded / Math.max(1, progress[f.id].total)) * 100
+                      )}
+                      % direct
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
             <div className="text-right text-sm tabular-nums text-slate-600 dark:text-slate-300">

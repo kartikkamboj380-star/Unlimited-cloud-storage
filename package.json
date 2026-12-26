@@ -4,7 +4,8 @@
   "type": "module",
   "description": "End-to-end verification scripts that talk to the real services.",
   "scripts": {
-    "verify:direct": "tsx scripts/verify_direct_upload.ts"
+    "verify:direct": "tsx scripts/verify_direct_upload.ts",
+    "verify:direct-download": "tsx scripts/verify_direct_download.ts"
   },
   "dependencies": {
     "big-integer": "^1.6.51",
