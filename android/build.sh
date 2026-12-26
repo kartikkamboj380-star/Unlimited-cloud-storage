@@ -43,7 +43,12 @@ find_sdk() {
 }
 
 SDK="$(find_sdk)"
-BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+# the build tools of the version of the platform - the newest one is only
+# used when the wanted version is not there
+BUILD_TOOLS="$SDK/build-tools/34.0.0"
+if [ ! -x "$BUILD_TOOLS/aapt2" ]; then
+  BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+fi
 PLATFORM="$SDK/platforms/android-$TARGET_SDK/android.jar"
 [ -f "$PLATFORM" ] || PLATFORM="$(ls -d "$SDK"/platforms/*/android.jar | sort -V | tail -1)"
 
@@ -130,17 +135,21 @@ python3 "$HERE/tools/make_lambda_stub.py" "$BUILD/stubs.jar" >/dev/null
 
 echo "==> compiling the sources"
 find "$APP/java" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
-"$JAVAC" \
+echo "    $(wc -l < "$BUILD/sources.txt") sources, $(find "$APP/java" -name '*.java' | wc -l) of the app"
+if ! "$JAVAC" \
   -source 8 -target 8 \
   -bootclasspath "$PLATFORM" \
   -classpath "$PLATFORM:$BUILD/stubs.jar" \
   -encoding UTF-8 \
   -nowarn \
   -d "$BUILD/classes" \
-  @"$BUILD/sources.txt"
+  @"$BUILD/sources.txt"; then
+  echo "the compilation failed" >&2
+  exit 1
+fi
 
 if [ ! -f "$BUILD/classes/app/skyvault/android/MainActivity.class" ]; then
-  echo "the compilation failed" >&2
+  echo "the compilation did not produce the classes" >&2
   exit 1
 fi
 
