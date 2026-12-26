@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { useStore } from "../store";
 import { AuthShell } from "./Login";
+import SocialAuth from "../components/SocialAuth";
 
 function strength(pw: string): { score: number; label: string } {
   let score = 0;
@@ -117,6 +118,7 @@ export default function Register() {
           {busy && <Loader2 size={16} className="animate-spin" />} Create account
         </button>
       </form>
+      <SocialAuth />
       <p className="mt-5 text-center text-sm text-slate-500">
         Already have an account?{" "}
         <Link className="font-medium text-brand-600 hover:underline" to="/login">

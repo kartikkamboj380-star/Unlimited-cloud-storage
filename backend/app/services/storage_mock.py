@@ -8,11 +8,64 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from .storage_base import PartHandle, StorageBackend
+from .storage_base import ByteFeeder, ChunkState, ChunkWriter, PartHandle, StorageBackend
+
+
+class MockChunkWriter(ChunkWriter):
+    """Streams a chunk into a spool file that becomes the stored part on finish."""
+
+    def __init__(self, base_dir: Path, meta: dict, state: ChunkState | None = None) -> None:
+        self._dir = base_dir
+        self._spool_dir = base_dir / "spool"
+        self._spool_dir.mkdir(parents=True, exist_ok=True)
+        self._meta = meta
+        self._token = state.token if state else uuid.uuid4().hex
+        self._path = self._spool_dir / f"{self._token}.bin"
+        self._written = state.size if state else 0
+        self._handle = open(self._path, "ab" if self._path.exists() else "wb")
+        if self._written:
+            self._handle.truncate(self._written)
+
+    @property
+    def token(self) -> str:
+        return self._token
+
+    @property
+    def blocks(self) -> int:
+        return 0
+
+    async def sync(self) -> None:
+        return None
+
+    async def write(self, data: bytes) -> None:
+        if not data:
+            return
+        self._handle.write(data)
+        self._written += len(data)
+
+    async def finish(self) -> int:
+        self._handle.flush()
+        os.fsync(self._handle.fileno())
+        self._handle.close()
+        ref = random.randint(10**9, 10**10)
+        dest = self._dir / f"part-{ref}.bin"
+        self._path.replace(dest)
+        (self._dir / f"part-{ref}.json").write_text(json.dumps(self._meta))
+        return ref
+
+    async def abort(self) -> None:
+        try:
+            if not self._handle.closed:
+                self._handle.close()
+        except OSError:
+            pass
+        self._path.unlink(missing_ok=True)
 
 
 class MockStorage(StorageBackend):
@@ -37,6 +90,49 @@ class MockStorage(StorageBackend):
 
     async def health(self) -> dict:
         return {"mode": self.mode, "connected": True, "detail": "local mock storage (dev/demo)"}
+
+    async def open_chunk(
+        self,
+        meta: dict,
+        chunk_size: int,
+        chunk_index: int,
+        state: ChunkState | None = None,
+    ) -> MockChunkWriter:
+        return MockChunkWriter(self._dir, meta, state)
+
+    async def upload_stream(
+        self,
+        chunks: AsyncIterator[bytes],
+        meta: dict,
+        total_size: int,
+        chunk_size: int,
+    ) -> list[int]:
+        refs: list[int] = []
+        offset = 0
+        chunk_index = 0
+        feeder = ByteFeeder(chunks.__aiter__())
+        try:
+            while offset < total_size:
+                this_size = min(chunk_size, total_size - offset)
+                writer = await self.open_chunk(dict(meta, i=chunk_index), this_size, chunk_index)
+                remaining = this_size
+                while remaining > 0:
+                    try:
+                        data = await feeder.next_block(remaining)
+                    except StopAsyncIteration:
+                        raise RuntimeError(
+                            f"upload stream ended after {offset} of {total_size} bytes"
+                        ) from None
+                    if not data:
+                        continue
+                    await writer.write(data)
+                    remaining -= len(data)
+                refs.append(await writer.finish())
+                offset += this_size
+                chunk_index += 1
+        finally:
+            await feeder.close()
+        return refs
 
     async def upload_part(self, path: str, meta: dict, size: int) -> int:
         ref = random.randint(10**9, 10**10)

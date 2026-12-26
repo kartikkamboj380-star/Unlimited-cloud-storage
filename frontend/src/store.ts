@@ -1,5 +1,8 @@
 import { create } from "zustand";
 import { api, clearToken, getToken, setToken } from "./lib/api";
+import { abortUpload, listActiveUploads, uploadFile } from "./lib/upload";
+import { sha256OfFile } from "./lib/sha256";
+import type { UploadState } from "./lib/upload";
 import type { User } from "./lib/types";
 
 export interface Toast {
@@ -8,15 +11,27 @@ export interface Toast {
   message: string;
 }
 
+export type UploadStatus =
+  | "queued"
+  | "hashing"
+  | "uploading"
+  | "paused"
+  | "done"
+  | "error"
+  | "deduped"
+  | "cancelled";
+
 export interface UploadTask {
   id: number;
   name: string;
   size: number;
   loaded: number;
-  status: "queued" | "hashing" | "uploading" | "done" | "error" | "deduped" | "cancelled";
+  status: UploadStatus;
   error?: string;
   startedAt: number;
-  xhr?: XMLHttpRequest;
+  uploadId?: string;
+  resumed?: boolean;
+  detail?: string;
 }
 
 interface Prefs {
@@ -34,31 +49,45 @@ interface StoreState {
   uploads: UploadTask[];
   searchQuery: string;
   refreshUsage: number;
+  interrupted: UploadState[];
 
   bootstrap: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, name: string) => Promise<void>;
+  socialLogin: (provider: "google" | "telegram", payload: Record<string, unknown>) => Promise<void>;
   logout: () => void;
   setUser: (user: User | null) => void;
 
   setPref: <K extends keyof Prefs>(key: K, value: Prefs[K]) => void;
   setSearchQuery: (q: string) => void;
   bumpUsage: () => void;
+  refreshInterrupted: () => Promise<void>;
+  dismissInterrupted: (uploadId: string) => Promise<void>;
 
   toast: (kind: Toast["kind"], message: string) => void;
   dismissToast: (id: number) => void;
 
   enqueueUploads: (items: Array<{ file: File; folderId: string | null }>) => void;
   cancelUpload: (id: number) => void;
+  pauseUpload: (id: number) => void;
+  resumeUpload: (id: number) => void;
   clearFinishedUploads: () => void;
   updateUpload: (id: number, patch: Partial<UploadTask>) => void;
 }
 
 let toastId = 0;
 let uploadId = 0;
-const MAX_CONCURRENT = 3;
-// Client-side dedupe hashing buffers the file in memory; keep it modest.
+const MAX_CONCURRENT = 2;
+// Client-side dedupe hashing is optional; keep it cheap on mobile devices.
 const DEDUPE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Runtime state that must not trigger re-renders. */
+interface UploadRuntime {
+  file: File;
+  folderId: string | null;
+  controller: AbortController;
+}
+const runtime = new Map<number, UploadRuntime>();
 
 function loadPrefs(): Prefs {
   try {
@@ -70,35 +99,6 @@ function loadPrefs(): Prefs {
   return { view: "list", dark: false, sort: "updated", order: "desc" };
 }
 
-async function sha256OfFile(file: File, onProgress?: (loaded: number) => void): Promise<string> {
-  const Crypto = window.crypto.subtle;
-  const chunk = 4 * 1024 * 1024;
-  let offset = 0;
-  const digest: number[] = [];
-  const algo = { name: "SHA-256" };
-  // incremental digest is unsupported in WebCrypto; stream into buffers then hash at once
-  const buffers: ArrayBuffer[] = [];
-  while (offset < file.size) {
-    const slice = file.slice(offset, Math.min(offset + chunk, file.size));
-    const buf = await slice.arrayBuffer();
-    buffers.push(buf);
-    offset += chunk;
-    onProgress?.(offset);
-  }
-  const all = new Uint8Array(file.size);
-  let pos = 0;
-  for (const b of buffers) {
-    all.set(new Uint8Array(b), pos);
-    pos += b.byteLength;
-  }
-  void digest;
-  void algo;
-  const hash = await Crypto.digest("SHA-256", all);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 export const useStore = create<StoreState>((set, get) => ({
   user: null,
   authChecked: false,
@@ -107,6 +107,7 @@ export const useStore = create<StoreState>((set, get) => ({
   uploads: [],
   searchQuery: "",
   refreshUsage: 0,
+  interrupted: [],
 
   async bootstrap() {
     if (!getToken()) {
@@ -116,6 +117,7 @@ export const useStore = create<StoreState>((set, get) => ({
     try {
       const user = await api<User>("/auth/me");
       set({ user, authChecked: true });
+      void get().refreshInterrupted();
     } catch {
       clearToken();
       set({ authChecked: true, user: null });
@@ -138,6 +140,16 @@ export const useStore = create<StoreState>((set, get) => ({
     });
     setToken(data.token);
     set({ user: data.user });
+  },
+
+  async socialLogin(provider, payload) {
+    const data = await api<{ token: string; user: User }>(`/auth/${provider}`, {
+      method: "POST",
+      body: payload,
+    });
+    setToken(data.token);
+    set({ user: data.user });
+    void get().refreshInterrupted();
   },
 
   logout() {
@@ -166,6 +178,16 @@ export const useStore = create<StoreState>((set, get) => ({
     set({ refreshUsage: get().refreshUsage + 1 });
   },
 
+  async refreshInterrupted() {
+    const sessions = await listActiveUploads();
+    set({ interrupted: sessions });
+  },
+
+  async dismissInterrupted(uploadId: string) {
+    await abortUpload(uploadId);
+    set({ interrupted: get().interrupted.filter((s) => s.upload_id !== uploadId) });
+  },
+
   toast(kind, message) {
     toastId += 1;
     const id = toastId;
@@ -190,20 +212,39 @@ export const useStore = create<StoreState>((set, get) => ({
       };
     });
     set({ uploads: [...get().uploads, ...tasks] });
-    // pair tasks with their files via closure capture
     tasks.forEach((task, i) => {
-      void pump(task.id, items[i], set, get);
+      void pump(task.id, items[i].file, items[i].folderId, null);
     });
   },
 
   cancelUpload(id) {
+    const run = runtime.get(id);
+    if (run) run.controller.abort();
     const task = get().uploads.find((t) => t.id === id);
-    if (task?.xhr) task.xhr.abort();
+    if (task?.uploadId) void abortUpload(task.uploadId);
     get().updateUpload(id, { status: "cancelled" });
   },
 
+  pauseUpload(id) {
+    const run = runtime.get(id);
+    if (run) run.controller.abort();
+    get().updateUpload(id, { status: "paused" });
+  },
+
+  resumeUpload(id) {
+    const task = get().uploads.find((t) => t.id === id);
+    const run = runtime.get(id);
+    if (!task || !run) return;
+    get().updateUpload(id, { status: "queued", error: undefined, loaded: 0 });
+    void pump(id, run.file, run.folderId, task.uploadId ?? null);
+  },
+
   clearFinishedUploads() {
-    set({ uploads: get().uploads.filter((t) => !["done", "error", "deduped", "cancelled"].includes(t.status)) });
+    set({
+      uploads: get().uploads.filter(
+        (t) => !["done", "error", "deduped", "cancelled"].includes(t.status)
+      ),
+    });
   },
 
   updateUpload(id, patch) {
@@ -211,19 +252,19 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 }));
 
-async function pump(
-  id: number,
-  item: { file: File; folderId: string | null },
-  set: (partial: Partial<StoreState>) => void,
-  get: () => StoreState
-) {
+/** Upload one file with the resumable protocol. */
+async function pump(id: number, file: File, folderId: string | null, resumeUploadId: string | null) {
   const store = useStore;
   const update = (patch: Partial<UploadTask>) => store.getState().updateUpload(id, patch);
+  const controller = new AbortController();
+  const previous = runtime.get(id);
+  runtime.set(id, { file, folderId, controller });
+  if (previous) previous.controller.abort();
+
   try {
-    const { file, folderId } = item;
-    update({ status: "hashing" });
     let sha: string | null = null;
     if (file.size <= DEDUPE_MAX_BYTES) {
+      update({ status: "hashing" });
       try {
         sha = await sha256OfFile(file);
         const dup = await api<{ duplicate: boolean; file_name?: string }>("/files/dedupe", {
@@ -232,7 +273,7 @@ async function pump(
         });
         if (dup.duplicate) {
           update({ status: "deduped", loaded: file.size });
-          store.getState().toast("info", `"${file.name}" is already in your vault — instant upload skipped`);
+          store.getState().toast("info", `"${file.name}" is already in your vault - instant upload skipped`);
           store.getState().bumpUsage();
           return;
         }
@@ -240,50 +281,34 @@ async function pump(
         sha = null; // hashing failures must never block uploads
       }
     }
+
     update({ status: "uploading" });
-
-    const params = new URLSearchParams({ name: file.name, size: String(file.size) });
-    if (file.type) params.set("mime", file.type);
-    if (folderId) params.set("folderId", folderId);
-    if (sha) params.set("sha256", sha);
-
-    const xhr = new XMLHttpRequest();
-    update({ xhr });
-    await new Promise<void>((resolve, reject) => {
-      xhr.open("POST", `/api/files/upload?${params.toString()}`);
-      const token = getToken();
-      if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) update({ loaded: e.loaded });
-      };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          update({ status: "done", loaded: file.size });
-          store.getState().bumpUsage();
-          resolve();
-        } else {
-          let detail = `Upload failed (${xhr.status})`;
-          try {
-            const data = JSON.parse(xhr.responseText);
-            if (data?.detail) detail = String(data.detail);
-          } catch {
-            /* ignore */
-          }
-          update({ status: "error", error: detail });
-          reject(new Error(detail));
-        }
-      };
-      xhr.onerror = () => {
-        update({ status: "error", error: "Network error" });
-        reject(new Error("Network error"));
-      };
-      xhr.onabort = () => {
-        resolve();
-      };
-      xhr.send(file);
+    const result = await uploadFile({
+      file,
+      folderId,
+      sha256: sha,
+      uploadId: resumeUploadId,
+      signal: controller.signal,
+      onProgress: (loaded) => update({ loaded }),
+      onStatus: (detail) => update({ detail }),
     });
-  } catch {
-    /* status already recorded */
+    update({
+      status: "done",
+      loaded: file.size,
+      uploadId: result.uploadId,
+      resumed: result.resumed,
+      detail: undefined,
+    });
+    store.getState().bumpUsage();
+    void store.getState().refreshInterrupted();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Upload failed";
+    const cancelled = controller.signal.aborted;
+    update({
+      status: cancelled ? "paused" : "error",
+      error: cancelled ? undefined : message,
+    });
+    if (!cancelled) store.getState().toast("error", `${file.name}: ${message}`);
   } finally {
     window.dispatchEvent(new CustomEvent("sv-upload-finished"));
   }

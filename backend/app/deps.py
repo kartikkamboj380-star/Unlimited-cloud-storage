@@ -11,6 +11,7 @@ from .models import User
 from .security import get_admin_user, get_current_user  # noqa: F401 (re-exported)
 from .services.file_service import FileService
 from .services.storage_base import StorageBackend
+from .services.upload_service import UploadService
 
 
 def get_settings(request: Request) -> Settings:
@@ -25,6 +26,10 @@ def get_file_service(request: Request) -> FileService:
     return request.app.state.file_service
 
 
+def get_upload_service(request: Request) -> UploadService:
+    return request.app.state.upload_service
+
+
 def get_db(request: Request) -> AsyncSession:
     """Fresh session per request; closed by the router helper."""
     return request.app.state.sessionmaker()
@@ -33,6 +38,7 @@ def get_db(request: Request) -> AsyncSession:
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 StorageDep = Annotated[StorageBackend, Depends(get_storage)]
 FilesDep = Annotated[FileService, Depends(get_file_service)]
+UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
 UserDep = Annotated[User, Depends(get_current_user)]
 AdminDep = Annotated[User, Depends(get_admin_user)]
 

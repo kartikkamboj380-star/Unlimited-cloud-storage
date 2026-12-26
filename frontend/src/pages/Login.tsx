@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Cloud, Loader2 } from "lucide-react";
 import { useStore } from "../store";
+import SocialAuth from "../components/SocialAuth";
 
 export default function Login() {
   const { login, toast } = useStore();
@@ -63,6 +64,7 @@ export default function Login() {
           {busy && <Loader2 size={16} className="animate-spin" />} Sign in
         </button>
       </form>
+      <SocialAuth />
       <p className="mt-5 text-center text-sm text-slate-500">
         No account yet?{" "}
         <Link className="font-medium text-brand-600 hover:underline" to="/register">

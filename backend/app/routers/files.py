@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator
+import logging
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -23,6 +23,8 @@ from ..utils import (
 )
 
 router = APIRouter(prefix="/files", tags=["files"])
+
+log = logging.getLogger("skyvault.files")
 
 THUMB_MAX_BYTES = 25 * 1024 * 1024
 
@@ -54,86 +56,15 @@ class TransferAborted(Exception):
     pass
 
 
-class _Spooler:
-    """Reads the request body into rotating temp files so a part can be uploaded
-    to Telegram while the next part is still being received (pipelined)."""
-
-    def __init__(self, request: Request, tmp_dir, total: int, part_size: int, hasher, depth: int = 2) -> None:
-        self._request = request
-        self._tmp = tmp_dir
-        self._total = total
-        self._part_size = part_size
-        self._hasher = hasher
-        self._q: asyncio.Queue = asyncio.Queue(maxsize=depth)
-        self.paths: list = []
-        self.received = 0
-        self.error: BaseException | None = None
-        self.task: asyncio.Task | None = None
-
-    def start(self) -> None:
-        self.task = asyncio.ensure_future(self._run())
-
-    async def _run(self) -> None:
-        f = None
-        try:
-            idx = 0
-            written = 0
-            path = self._tmp / f"part-{idx:04d}.bin"
-            self.paths.append(path)
-            f = open(path, "wb")
-            async for chunk in self._request.stream():
-                self._hasher.update(chunk)
-                self.received += len(chunk)
-                if self.received > self._total:
-                    raise TransferAborted("request body larger than declared size")
-                view = memoryview(chunk)
-                while view:
-                    space = self._part_size - written
-                    take = min(space, len(view))
-                    f.write(view[:take])
-                    written += take
-                    view = view[take:]
-                    if written == self._part_size:
-                        f.close()
-                        await self._q.put((path, written, idx))
-                        idx += 1
-                        path = self._tmp / f"part-{idx:04d}.bin"
-                        self.paths.append(path)
-                        f = open(path, "wb")
-                        written = 0
-            if written > 0 or idx == 0:
-                f.close()
-                await self._q.put((path, written, idx))
-            else:
-                f.close()
-        except BaseException as exc:  # noqa: BLE001 - transfer errors surface to consumer
-            self.error = exc
-            if f and not f.closed:
-                f.close()
-        finally:
-            await self._q.put(None)
-
-    async def parts(self) -> AsyncIterator[tuple]:
-        while True:
-            item = await self._q.get()
-            if item is None:
-                if self.error is not None:
-                    raise self.error
-                return
-            yield item
-
-    async def cleanup(self) -> None:
-        if self.task and not self.task.done():
-            self.task.cancel()
-            try:
-                await self.task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-        for p in self.paths:
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+async def _hashing_stream(source, hasher, capture: bytearray | None = None, capture_limit: int = 0):
+    """Wrap the request body: hash every byte and optionally keep a prefix."""
+    async for block in source:
+        if not block:
+            continue
+        hasher.update(block)
+        if capture is not None and len(capture) < capture_limit:
+            capture.extend(block[: capture_limit - len(capture)])
+        yield block
 
 
 async def _make_thumbnail(src_path, dest_path: str) -> bool:
@@ -142,6 +73,23 @@ async def _make_thumbnail(src_path, dest_path: str) -> bool:
 
         def work() -> bool:
             with Image.open(src_path) as img:
+                img.thumbnail((320, 320))
+                img.convert("RGB").save(dest_path, "JPEG", quality=80)
+            return True
+
+        return await asyncio.to_thread(work)
+    except Exception:  # noqa: BLE001 - thumbnails are best-effort
+        return False
+
+
+async def _make_thumbnail_from_bytes(data: bytes, dest_path: str) -> bool:
+    try:
+        import io
+
+        from PIL import Image
+
+        def work() -> bool:
+            with Image.open(io.BytesIO(data)) as img:
                 img.thumbnail((320, 320))
                 img.convert("RGB").save(dest_path, "JPEG", quality=80)
             return True
@@ -179,6 +127,12 @@ async def upload(
     settings: SettingsDep = None,
     storage: StorageDep = None,
 ) -> FileOut:
+    """Single-shot upload.
+
+    The body is forwarded to the storage backend block by block - the server
+    never writes the file to disk and never holds it in memory. For big files
+    prefer the resumable ``/api/uploads`` API.
+    """
     request.app.state.limiter.check(f"user:{user.id}", "upload", settings.rate_upload_per_min)
     await require_storage_ready(storage)
 
@@ -191,7 +145,7 @@ async def upload(
     cap = user.max_upload_bytes if user.max_upload_bytes else settings.max_file_size
     if size > cap:
         raise HTTPException(
-            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status.HTTP_413_CONTENT_TOO_LARGE,
             f"File exceeds your maximum upload size of {cap / (1 << 30):.1f} GiB",
         )
 
@@ -210,64 +164,53 @@ async def upload(
         await db.commit()
         file_id = row.id
 
-    hasher = hashlib.sha256()
-    tmp_dir = files.new_tmp_dir()
-    spooler = _Spooler(request, tmp_dir, size, settings.part_size, hasher)
     sessionmaker = request.app.state.sessionmaker
     thumb_path = settings.data_path / "thumbs" / f"{file_id}.jpg"
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
     uploaded_refs: list[int] = []
+    hasher = hashlib.sha256()
     try:
         if size == 0:
-            # metadata-only empty file; channel cannot hold 0-byte documents
+            # metadata-only empty file; the channel cannot hold 0-byte documents
             async with sessionmaker() as s:
                 await s.execute(
                     update(File)
                     .where(File.id == file_id)
                     .values(status="ready", sha256=hashlib.sha256(b"").hexdigest(), parts=0, updated_at=utcnow())
                 )
-                await s.execute(
-                    update(User).where(User.id == user.id).values(used_bytes=User.used_bytes)
-                )
                 await s.commit()
         else:
-            spooler.start()
+            total_chunks = max(1, (size + settings.part_size - 1) // settings.part_size)
             meta_base = {
                 "v": 1,
                 "f": file_id,
-                "n": (size + settings.part_size - 1) // settings.part_size,
+                "n": total_chunks,
                 "t": size,
                 "o": user.id,
                 "nm": clean[:120],
                 "m": mime_val,
                 "ts": int(utcnow().timestamp()),
             }
-            idx = 0
-            async for path, part_len, part_idx in spooler.parts():
-                if idx == 0 and is_image(mime_val) and size <= THUMB_MAX_BYTES:
-                    await _make_thumbnail(path, str(thumb_path))
-                meta = dict(meta_base, i=part_idx)
-                ref = await storage.upload_part(str(path), meta, part_len)
-                uploaded_refs.append(ref)
-                async with sessionmaker() as s:
-                    s.add(FilePart(file_id=file_id, idx=part_idx, ref=ref, size=part_len))
-                    await s.commit()
-                idx += 1
-            if spooler.received != size:
-                raise TransferAborted(
-                    f"received {spooler.received} of {size} bytes (client disconnected?)"
-                )
+            capture = bytearray() if (is_image(mime_val) and size <= THUMB_MAX_BYTES) else None
+            stream = _hashing_stream(request.stream(), hasher, capture, THUMB_MAX_BYTES)
+            refs = await storage.upload_stream(stream, meta_base, size, settings.part_size)
+            uploaded_refs = list(refs)
             computed = hasher.hexdigest()
             if sha256 and sha256.lower() != computed:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST, "Integrity check failed: checksum mismatch"
                 )
-            made_thumb = thumb_path.exists()
+            made_thumb = False
+            if capture:
+                made_thumb = await _make_thumbnail_from_bytes(bytes(capture), str(thumb_path))
             async with sessionmaker() as s:
+                for idx, ref in enumerate(refs):
+                    part_len = min(settings.part_size, size - idx * settings.part_size)
+                    s.add(FilePart(file_id=file_id, idx=idx, ref=ref, size=part_len))
                 await s.execute(
                     update(File)
                     .where(File.id == file_id)
-                    .values(status="ready", sha256=computed, parts=idx, thumb=made_thumb, updated_at=utcnow())
+                    .values(status="ready", sha256=computed, parts=len(refs), thumb=made_thumb, updated_at=utcnow())
                 )
                 await s.execute(
                     update(User).where(User.id == user.id).values(used_bytes=User.used_bytes + size)
@@ -280,25 +223,25 @@ async def upload(
             out = _file_out(final)
         return out
     except HTTPException:
-        await _abort_upload(sessionmaker, file_id, uploaded_refs, files, tmp_dir, spooler)
+        await _abort_upload(sessionmaker, storage, file_id, uploaded_refs)
         raise
     except (TransferAborted, asyncio.CancelledError, ConnectionError):
-        await _abort_upload(sessionmaker, file_id, uploaded_refs, files, tmp_dir, spooler)
+        await _abort_upload(sessionmaker, storage, file_id, uploaded_refs)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Upload aborted") from None
     except Exception as exc:  # noqa: BLE001
-        await _abort_upload(sessionmaker, file_id, uploaded_refs, files, tmp_dir, spooler)
+        await _abort_upload(sessionmaker, storage, file_id, uploaded_refs)
+        log.warning("Upload failed for %s: %s", file_id, exc)
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             f"Storage upload failed: {exc}" if storage.mode == "mock" else "Storage upload failed, please retry",
         ) from exc
-    finally:
-        await spooler.cleanup()
-        files.cleanup_tmp_dir(tmp_dir)
 
 
-async def _abort_upload(sessionmaker, file_id, uploaded_refs, files, tmp_dir, spooler) -> None:
+async def _abort_upload(sessionmaker, storage, file_id, uploaded_refs) -> None:
+    """Roll back a failed upload: drop the parts and the file row."""
     try:
-        await files.storage.delete_parts(uploaded_refs)
+        if uploaded_refs:
+            await storage.delete_parts(list(uploaded_refs))
     except Exception:  # noqa: BLE001
         pass
     try:
