@@ -9,6 +9,10 @@ Performance: Telethon's built-in upload is sequential, so this backend ships a
 custom parallel uploader/downloader built on exported MTProto senders (multiple
 concurrent connections to the file DC), with an automatic fallback to the
 sequential Telethon path when internals are unavailable.
+
+Streaming: bytes are forwarded to Telegram block by block (512 KiB per
+MTProto request). The server never holds a whole chunk - let alone a whole
+file - in memory or on disk.
 """
 from __future__ import annotations
 
@@ -28,15 +32,25 @@ from telethon.tl.alltlobjects import LAYER
 from telethon.tl.custom import InputSizedFile
 
 from ..config import Settings
-from .storage_base import PartHandle, StorageBackend, StorageError
+from .storage_base import (
+    ByteFeeder,
+    ChunkState,
+    ChunkWriter,
+    PartHandle,
+    StorageBackend,
+    StorageError,
+    StorageRestart,
+)
 from .telegram_session import build_session
 
 log = logging.getLogger("skyvault.telegram")
 
-PART_BLOCK = 512 * 1024  # MTProto upload part size (max 512KB, multiple of 1024)
+PART_BLOCK = 512 * 1024        # MTProto upload part size (max 512KB, multiple of 1024)
+SMALL_FILE_LIMIT = 10 * 1024 * 1024  # Telegram verifies the md5 below this size
+CHUNK_ALIGN = 4096             # GetFile offset/limit must be 4096-aligned
 
 
-def _file_md5(path: str) -> hashlib._Hash:
+def _file_md5(path: str) -> bytes:
     """MD5 of a file, computed in strict byte order.
 
     Telegram verifies this checksum for files <= 10 MiB, so it has to match
@@ -47,8 +61,7 @@ def _file_md5(path: str) -> hashlib._Hash:
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
-    return digest
-CHUNK_ALIGN = 4096       # GetFile offset/limit must be 4096-aligned
+    return digest.digest()
 
 
 class _SenderPool:
@@ -117,11 +130,6 @@ class _SenderPool:
                 fresh = await self._replace(sender)
                 self._queue.put_nowait(fresh)
                 raise
-        except Exception:  # noqa: BLE001
-            # ensure the queue never drains on unexpected errors
-            if self._queue.qsize() == 0 and self._senders and sender not in self._senders:
-                pass
-            raise
         finally:
             if sender in self._senders and self._queue.qsize() < self._size:
                 self._queue.put_nowait(sender)
@@ -143,6 +151,131 @@ class _TgPartHandle(PartHandle):
         self.dc_id = dc_id
 
 
+class TelegramChunkWriter(ChunkWriter):
+    """Streams one chunk (= one Telegram document) into the storage channel.
+
+    The chunk is uploaded with ``upload.saveBigFilePart`` requests (512 KiB
+    each) that are dispatched concurrently, and the document is materialised
+    with a single ``messages.sendMedia`` call once every block arrived.
+    """
+
+    def __init__(
+        self,
+        storage: TelegramStorage,
+        meta: dict,
+        chunk_size: int,
+        chunk_index: int,
+        state: ChunkState | None = None,
+    ) -> None:
+        self._st = storage
+        self._meta = meta
+        self._chunk_size = chunk_size
+        self._index = chunk_index
+        self._part_count = max(1, (chunk_size + PART_BLOCK - 1) // PART_BLOCK)
+        self._small = chunk_size <= SMALL_FILE_LIMIT
+        self._file_id = int(state.token) if state else generate_random_long()
+        self._written = state.size if state else 0
+        self._blocks = state.blocks if state else 0
+        self._md5 = hashlib.md5()
+        self._pending: set[asyncio.Task] = set()
+        self._sem = asyncio.Semaphore(max(1, storage.workers))
+        self._finished = False
+        self._dc_id = storage.default_dc_id
+
+    # ------------------------------------------------------------------ write
+
+    @property
+    def token(self) -> str:
+        return str(self._file_id)
+
+    @property
+    def blocks(self) -> int:
+        return self._blocks
+
+    @property
+    def dc_id(self) -> int:
+        return self._dc_id
+
+    @dc_id.setter
+    def dc_id(self, value: int) -> None:
+        self._dc_id = value
+
+    async def sync(self) -> None:
+        """Wait until every dispatched block was confirmed by Telegram."""
+        if self._pending:
+            await asyncio.gather(*list(self._pending), return_exceptions=False)
+
+    async def write(self, data: bytes) -> None:
+        if self._finished:
+            raise StorageError("chunk already finished")
+        if not data:
+            return
+        self._md5.update(data)
+        offset = 0
+        view = memoryview(data)
+        while offset < len(view):
+            room = PART_BLOCK - (self._written % PART_BLOCK)
+            if room == 0:
+                room = PART_BLOCK
+            take = min(room, len(view) - offset)
+            block = bytes(view[offset : offset + take])
+            offset += take
+            self._written += take
+            await self._dispatch(block)
+
+    async def _dispatch(self, block: bytes) -> None:
+        index = self._blocks
+        self._blocks += 1
+        task = asyncio.ensure_future(self._send_block(index, block))
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
+
+    async def _send_block(self, index: int, block: bytes) -> None:
+        async with self._sem:
+            pool = await self._st._pool_for_dc(self._dc_id)  # noqa: SLF001
+            if self._small:
+                req = functions.upload.SaveFilePartRequest(self._file_id, index, block)
+            else:
+                req = functions.upload.SaveBigFilePartRequest(
+                    self._file_id, index, self._part_count, block
+                )
+            ok = await pool.send(req)
+            if ok is False:
+                raise StorageError(f"Telegram refused block {index} of {self._file_id}")
+
+    # ----------------------------------------------------------------- finish
+
+    async def finish(self) -> int:
+        if self._finished:
+            raise StorageError("chunk already finished")
+        if self._pending:
+            await asyncio.gather(*list(self._pending), return_exceptions=False)
+        name = f"part-{self._index:04d}.bin"
+        caption = self._st._caption(self._meta)  # noqa: SLF001
+        try:
+            if self._small:
+                input_file: Any = InputSizedFile(
+                    self._file_id, self._part_count, name, self._md5, self._written
+                )
+            else:
+                input_file = types.InputFileBig(self._file_id, self._part_count, name)
+            msg = await self._st._send_document(input_file, caption, name, self._dc_id)  # noqa: SLF001
+        except FileMigrateError as exc:
+            log.warning("Telegram asked for DC %s while uploading a chunk", exc.new_dc)
+            raise StorageRestart(
+                f"chunk must be re-uploaded to dc{exc.new_dc}", dc_id=int(exc.new_dc)
+            ) from exc
+        self._finished = True
+        return int(msg.id)
+
+    async def abort(self) -> None:
+        for task in list(self._pending):
+            if not task.done():
+                task.cancel()
+        self._pending.clear()
+        self._finished = True
+
+
 class TelegramStorage(StorageBackend):
     mode = "telegram"
 
@@ -157,8 +290,25 @@ class TelegramStorage(StorageBackend):
         self._started = False
         self._channel_title = ""
         self._parallel = True  # gracefully degraded at runtime if internals missing
+        self._dc_override: int | None = None  # set while re-uploading after a DC migration
 
     # ---------------------------------------------------------------- lifecycle
+
+    @property
+    def client(self) -> TelegramClient:
+        assert self._client is not None, "storage backend is not started"
+        return self._client
+
+    @property
+    def workers(self) -> int:
+        return max(1, self._settings.upload_workers)
+
+    @property
+    def default_dc_id(self) -> int:
+        """DC the session is connected to (2 is Telegram's main file DC)."""
+        if self._client is None:
+            return 2
+        return self._client.session.dc_id
 
     async def start(self) -> None:
         s = self._settings
@@ -212,7 +362,7 @@ class TelegramStorage(StorageBackend):
         except Exception as exc:  # noqa: BLE001
             log.debug("get_entity failed for channel %s: %s", cid, exc)
 
-        # 2) Dialog scan — works for any account that is a member of the channel
+        # 2) Dialog scan - works for any account that is a member of the channel
         try:
             async for dialog in client.iter_dialogs():
                 if dialog.id == target_marked:
@@ -281,45 +431,92 @@ class TelegramStorage(StorageBackend):
 
     # ----------------------------------------------------------------- upload
 
+    async def open_chunk(
+        self,
+        meta: dict,
+        chunk_size: int,
+        chunk_index: int,
+        state: ChunkState | None = None,
+    ) -> TelegramChunkWriter:
+        writer = TelegramChunkWriter(self, meta, chunk_size, chunk_index, state)
+        if self._dc_override is not None:
+            writer.dc_id = self._dc_override
+        return writer
+
+    async def upload_stream(
+        self,
+        chunks: AsyncIterator[bytes],
+        meta: dict,
+        total_size: int,
+        chunk_size: int,
+    ) -> list[int]:
+        """Stream ``total_size`` bytes into ``chunk_size`` sized Telegram files."""
+        refs: list[int] = []
+        offset = 0
+        chunk_index = 0
+        feeder = ByteFeeder(chunks.__aiter__())
+        try:
+            while offset < total_size:
+                this_size = min(chunk_size, total_size - offset)
+                writer = await self.open_chunk(dict(meta, i=chunk_index), this_size, chunk_index)
+                remaining = this_size
+                try:
+                    while remaining > 0:
+                        try:
+                            data = await feeder.next_block(remaining)
+                        except StopAsyncIteration:
+                            raise StorageError(
+                                f"upload stream ended after {offset} of {total_size} bytes"
+                            ) from None
+                        if not data:
+                            continue
+                        await writer.write(data)
+                        remaining -= len(data)
+                    refs.append(await writer.finish())
+                except StorageRestart:
+                    await writer.abort()
+                    raise
+                except BaseException:
+                    await writer.abort()
+                    raise
+                offset += this_size
+                chunk_index += 1
+        finally:
+            await feeder.close()
+        return refs
+
     async def upload_part(self, path: str, meta: dict, size: int) -> int:
-        """Upload one chunk to the storage channel.
+        """Upload one chunk that already exists on disk (legacy helper).
 
-        Telegram may answer ``FILE_MIGRATE_X`` when a chunk has to be uploaded
-        to another data centre; in that case the chunk is uploaded again to
-        the requested DC (and the message is sent through that DC as well).
+        Unlike the streaming path this can transparently restart the upload
+        when Telegram asks for a different data centre, because the bytes are
+        still available on disk.
         """
-        assert self._client is not None
-        name = f"part-{meta.get('i', 0):04d}.bin"
-        caption = self._caption(meta)
-        dc_id = self._client.session.dc_id
-        last_error: Exception | None = None
 
+        async def _reader() -> AsyncIterator[bytes]:
+            with open(path, "rb") as handle:
+                while True:
+                    block = handle.read(PART_BLOCK)
+                    if not block:
+                        break
+                    yield block
+
+        last_error: Exception | None = None
         for _attempt in range(3):
             try:
-                input_file = await self._upload_input_file(path, size, dc_id, name)
-                msg = await self._send_document(input_file, caption, name, dc_id)
-                return msg.id
-            except FileMigrateError as exc:
-                new_dc = int(exc.new_dc)
-                log.info("Telegram asked for DC %s while uploading; retrying there", new_dc)
-                dc_id = new_dc
+                refs = await self.upload_stream(_reader(), meta, size, max(size, 1))
+                if not refs:
+                    raise StorageError("empty chunk")
+                self._dc_override = None
+                return refs[0]
+            except StorageRestart as exc:
                 last_error = exc
-                continue
-
+                self._dc_override = exc.dc_id
+                log.info("Re-uploading chunk to dc%s as requested by Telegram", exc.dc_id)
+        self._dc_override = None
         raise StorageError(
             f"Telegram kept requesting a different data centre for this upload: {last_error}"
         ) from last_error
-
-    async def _upload_input_file(self, path: str, size: int, dc_id: int, name: str) -> Any:
-        """Upload the chunk contents and return a Telegram input-file handle."""
-        try:
-            pool = await self._pool_for_dc(dc_id)
-        except StorageError:
-            pool = None
-        if pool is not None:
-            return await self._upload_parts(pool, path, size, name)
-        # Fall back to Telethon's own (sequential) uploader
-        return await self._client.upload_file(path, file_size=size, file_name=name)
 
     async def _send_document(self, input_file: Any, caption: str, name: str, dc_id: int) -> Any:
         """Send the uploaded chunk as a document in the storage channel."""
@@ -357,61 +554,6 @@ class TelegramStorage(StorageBackend):
     def _caption(meta: dict) -> str:
         payload = {k: meta.get(k) for k in ("v", "f", "i", "n", "t", "o", "nm", "m", "ts") if meta.get(k) is not None}
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=True)[:1000]
-
-    async def _upload_parts(self, pool: _SenderPool, path: str, size: int, name: str) -> Any:
-        """Upload a chunk with parallel MTProto part requests.
-
-        The parts are uploaded concurrently, but the MD5 checksum that Telegram
-        verifies for files <= 10 MiB is computed in a single sequential pass
-        over the file (in a worker thread) so it always matches the real byte
-        order of the file.
-        """
-        part_count = (size + PART_BLOCK - 1) // PART_BLOCK
-        file_id = generate_random_long()
-        is_big = size > 10 * 1024 * 1024
-        md5_task: asyncio.Task[Any] | None = None
-        if not is_big:
-            # Sequential, in-order checksum - runs concurrently with the upload
-            md5_task = asyncio.create_task(asyncio.to_thread(_file_md5, path))
-
-        idx_lock = asyncio.Lock()
-        next_idx = 0
-        workers = min(self._settings.upload_workers, part_count) or 1
-
-        async def worker() -> None:
-            nonlocal next_idx
-            with open(path, "rb") as f:
-                while True:
-                    async with idx_lock:
-                        if next_idx >= part_count:
-                            return
-                        i = next_idx
-                        next_idx += 1
-                    f.seek(i * PART_BLOCK)
-                    block = f.read(PART_BLOCK)
-                    if not block:
-                        return
-                    if is_big:
-                        req = functions.upload.SaveBigFilePartRequest(file_id, i, part_count, block)
-                    else:
-                        # NOTE: SaveFilePartRequest takes (file_id, part, bytes)
-                        # - there is no part count for the small-file variant.
-                        req = functions.upload.SaveFilePartRequest(file_id, i, block)
-                    ok = await pool.send(req)
-                    if not ok:
-                        raise StorageError(f"Telegram refused part {i} of upload {file_id}")
-
-        try:
-            await asyncio.gather(*[worker() for _ in range(workers)])
-        except BaseException:
-            if md5_task is not None:
-                md5_task.cancel()
-            raise
-
-        if is_big:
-            return types.InputFileBig(file_id, part_count, name)
-        digest = await md5_task  # type: ignore[misc]
-        return InputSizedFile(file_id, part_count, name, digest, size)
 
     # --------------------------------------------------------------- download
 

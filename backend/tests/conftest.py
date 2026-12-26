@@ -29,6 +29,7 @@ def app_factory(data_dir: Path):
             "DATA_DIR": str(data_dir),
             "JWT_SECRET": "test-secret-key-for-ci-only-0123456789",
             "PART_SIZE_MB": "512",
+            "SEGMENT_SIZE_MB": "32",
             "MAX_FILE_SIZE_GB": "20",
             "REGISTRATION_ENABLED": "true",
             "TRASH_RETENTION_DAYS": "30",
@@ -36,6 +37,7 @@ def app_factory(data_dir: Path):
         for prefix in (
             "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION", "TELEGRAM_CHANNEL_ID",
             "ADMIN_EMAILS", "CORS_ORIGINS", "FRONTEND_DIST", "SERVE_FRONTEND",
+            "GOOGLE_CLIENT_ID", "GOOGLE_ALLOWED_DOMAINS", "TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_NAME",
         ):
             os.environ.pop(prefix, None)
         for key, value in env_defaults.items():

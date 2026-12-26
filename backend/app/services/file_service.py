@@ -4,12 +4,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import shutil
-import tempfile
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from pathlib import Path
 
 from sqlalchemy import delete, func, select
 
@@ -168,16 +165,6 @@ class FileService:
         async for chunk in self.stream_download(file_row, parts, 0, file_row.size - 1):
             h.update(chunk)
         return h.hexdigest()
-
-    # ----------------------------------------------------------- temp/spool
-
-    def new_tmp_dir(self) -> Path:
-        d = self.settings.data_path / "tmp"
-        d.mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix="up-", dir=d))
-
-    def cleanup_tmp_dir(self, d: Path) -> None:
-        shutil.rmtree(d, ignore_errors=True)
 
     # ---------------------------------------------------------- maintenance
 

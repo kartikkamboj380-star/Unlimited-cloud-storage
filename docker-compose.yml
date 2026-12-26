@@ -16,10 +16,16 @@ services:
       # Security
       JWT_SECRET: ${JWT_SECRET:-}
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
+      # Optional sign-in providers
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_BOT_NAME: ${TELEGRAM_BOT_NAME:-}
       # Tuning (optional)
       PART_SIZE_MB: ${PART_SIZE_MB:-512}
-      MAX_FILE_SIZE_GB: ${MAX_FILE_SIZE_GB:-20}
+      SEGMENT_SIZE_MB: ${SEGMENT_SIZE_MB:-32}
+      MAX_FILE_SIZE_GB: ${MAX_FILE_SIZE_GB:-100}
       TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-30}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       SERVE_FRONTEND: "1"
     volumes:
       - skyvault-data:/data

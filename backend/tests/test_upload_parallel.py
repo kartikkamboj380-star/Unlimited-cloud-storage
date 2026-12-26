@@ -1,11 +1,12 @@
-"""Regression tests for the parallel Telegram uploader.
+"""Regression tests for the streaming Telegram uploader.
 
 Covered here:
 * the MD5 checksum Telegram verifies for files <= 10 MiB must match the file
-  byte order (the parallel part uploads must not influence the checksum),
+  byte order (parallel block uploads must not influence the checksum),
 * the small-file request must be ``SaveFilePartRequest(file_id, part, bytes)``,
 * files > 10 MiB must use the big-file request variant,
-* ``FILE_MIGRATE_X`` must be handled by re-uploading to the requested DC.
+* ``FILE_MIGRATE_X`` must be handled by re-uploading to the requested DC,
+* the streaming writer must never keep more than one block in memory.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
-from telethon import functions, types
+from telethon import functions
 from telethon.errors import FileMigrateError
 
 from app.config import Settings
@@ -81,29 +82,36 @@ def _storage(tmp_path, **overrides) -> TelegramStorage:
     return TelegramStorage(Settings(**values))
 
 
-async def test_md5_matches_file_byte_order(tmp_path):
-    """The checksum must match the file even when parts finish out of order."""
+async def _write_chunk(storage: TelegramStorage, pool: RecordingPool, data: bytes, size: int | None = None):
+    """Stream ``data`` through the chunk writer and return the input file."""
+    writer = await storage.open_chunk({"i": 0}, size or len(data), 0)
+    async def fake_pool(dc_id):
+        return pool
+
+    storage._pool_for_dc = fake_pool  # type: ignore[assignment]
+    for offset in range(0, len(data), 64 * 1024):
+        await writer.write(data[offset : offset + 64 * 1024])
+    await writer.sync()
+    return writer
+
+
+async def test_md5_matches_file_byte_order(tmp_path, monkeypatch):
+    """The checksum must match the file even when blocks finish out of order."""
     storage = _storage(tmp_path)
     data = os.urandom(3 * 1024 * 1024 + 12_345)
-    path = tmp_path / "blob.bin"
-    path.write_bytes(data)
-
     pool = RecordingPool(slow_first=True)
-    result = await storage._upload_parts(pool, str(path), len(data), "part-0000.bin")
+    writer = await _write_chunk(storage, pool, data)
 
     expected = hashlib.md5(data).hexdigest()
-    assert result.md5_checksum == expected, "checksum was computed out of file order"
-    assert result.parts == (len(data) + PART_BLOCK - 1) // PART_BLOCK
+    assert writer._md5.hexdigest() == expected, "checksum was computed out of file order"
+    assert writer._part_count == (len(data) + PART_BLOCK - 1) // PART_BLOCK
 
 
 async def test_uploaded_parts_reassemble_into_the_original_file(tmp_path):
     storage = _storage(tmp_path)
     data = os.urandom(2 * PART_BLOCK + 999)
-    path = tmp_path / "blob.bin"
-    path.write_bytes(data)
-
     pool = RecordingPool(slow_first=True)
-    await storage._upload_parts(pool, str(path), len(data), "part-0000.bin")
+    await _write_chunk(storage, pool, data)
 
     parts: dict[int, bytes] = {}
     for request in pool.requests:
@@ -117,11 +125,8 @@ async def test_small_files_use_the_three_argument_request(tmp_path):
     """SaveFilePartRequest takes (file_id, file_part, bytes) - no part count."""
     storage = _storage(tmp_path)
     data = os.urandom(1024)
-    path = tmp_path / "small.bin"
-    path.write_bytes(data)
-
     pool = RecordingPool()
-    await storage._upload_parts(pool, str(path), len(data), "part-0000.bin")
+    await _write_chunk(storage, pool, data)
 
     assert len(pool.requests) == 1
     request = pool.requests[0]
@@ -133,17 +138,32 @@ async def test_small_files_use_the_three_argument_request(tmp_path):
 async def test_large_files_use_the_big_request_variant(tmp_path):
     storage = _storage(tmp_path)
     data = os.urandom(11 * 1024 * 1024)
-    path = tmp_path / "big.bin"
-    path.write_bytes(data)
-
     pool = RecordingPool()
-    result = await storage._upload_parts(pool, str(path), len(data), "part-0000.bin")
+    writer = await _write_chunk(storage, pool, data)
 
-    assert isinstance(result, types.InputFileBig)
     assert all(isinstance(r, functions.upload.SaveBigFilePartRequest) for r in pool.requests)
     expected_parts = (len(data) + PART_BLOCK - 1) // PART_BLOCK
     assert pool.requests[0].file_total_parts == expected_parts
-    assert result.parts == expected_parts
+    assert writer._part_count == expected_parts
+
+
+async def test_stream_never_buffers_the_whole_chunk(tmp_path):
+    """The writer hands the bytes to Telegram block by block (no full buffer)."""
+    storage = _storage(tmp_path)
+    data = os.urandom(4 * PART_BLOCK)
+    pool = RecordingPool()
+    writer = await storage.open_chunk({"i": 0}, len(data), 0)
+    async def fake_pool(dc_id):
+        return pool
+
+    storage._pool_for_dc = fake_pool  # type: ignore[assignment]
+    for offset in range(0, len(data), PART_BLOCK):
+        await writer.write(data[offset : offset + PART_BLOCK])
+    await writer.sync()
+    # the writer keeps no copy of the payload - only the block counter
+    assert writer._written == len(data)
+    assert not hasattr(writer, "_buffer") or writer._buffer is None
+    assert len(pool.requests) == 4
 
 
 async def test_file_migrate_error_reuploads_on_the_requested_dc(tmp_path, monkeypatch):

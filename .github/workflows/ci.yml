@@ -101,3 +101,18 @@ jobs:
           done
           python3 scripts/verify_deployment.py --base-url http://localhost:8000 --large-size-mb 12
           docker rm -f e2e > /dev/null
+
+      - name: Multi chunk verification (small parts -> several documents)
+        run: |
+          docker run -d --name e2e-chunks -p 8001:8000 \
+            -e TELEGRAM_MOCK=1 \
+            -e JWT_SECRET=ci-e2e-secret-ci-e2e-secret-0123456789 \
+            -e PART_SIZE_MB=4 \
+            -e SEGMENT_SIZE_MB=1 \
+            skyvault:ci-${{ github.sha }}
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8001/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 scripts/verify_deployment.py --base-url http://localhost:8001 --large-size-mb 12
+          docker rm -f e2e-chunks > /dev/null

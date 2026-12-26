@@ -7,6 +7,9 @@ primary_region = "bom"
 [env]
   SERVE_FRONTEND = "1"
   DATA_DIR = "/data"
+  MAX_FILE_SIZE_GB = "100"
+  PART_SIZE_MB = "512"
+  SEGMENT_SIZE_MB = "32"
 
 [http_service]
   internal_port = 8000

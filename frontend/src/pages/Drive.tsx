@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatBytes } from "../lib/format";
 import type { FileItem, FileList as FileListType, Folder } from "../lib/types";
 import { useStore } from "../store";
 import FileList, { type FileActions } from "../components/FileList";
@@ -71,7 +72,18 @@ async function collectDropped(dataTransfer: DataTransfer): Promise<Entry[]> {
 }
 
 export default function Drive({ mode = "files" }: { mode?: Mode }) {
-  const { prefs, setPref, searchQuery, toast, enqueueUploads, bumpUsage, refreshUsage, user } = useStore();
+  const {
+    prefs,
+    setPref,
+    searchQuery,
+    toast,
+    enqueueUploads,
+    bumpUsage,
+    refreshUsage,
+    user,
+    interrupted,
+    dismissInterrupted,
+  } = useStore();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const folderId = mode === "files" ? searchParams.get("folder") || null : null;
@@ -286,6 +298,34 @@ export default function Drive({ mode = "files" }: { mode?: Mode }) {
         <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-brand-500/10">
           <div className="rounded-2xl bg-white px-6 py-4 text-sm font-semibold shadow-xl dark:bg-slate-900">
             Drop files to upload{folder ? ` to "${folder.name}"` : ""}
+          </div>
+        </div>
+      )}
+
+      {/* Interrupted uploads (server kept the session - resume any time) */}
+      {interrupted.length > 0 && mode === "files" && !searchQuery && (
+        <div className="mx-4 mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm dark:border-amber-900/60 dark:bg-amber-950/40">
+          <div className="font-medium text-amber-800 dark:text-amber-200">
+            {interrupted.length} interrupted upload{interrupted.length > 1 ? "s" : ""} waiting to be finished
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {interrupted.map((s) => (
+              <span
+                key={s.upload_id}
+                className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs text-slate-600 shadow-sm dark:bg-slate-900 dark:text-slate-300"
+              >
+                {formatBytes(s.size)} uploaded ({s.received.length}/{s.total_segments} segments)
+                <button
+                  className="font-medium text-red-500 hover:text-red-600"
+                  onClick={() => void dismissInterrupted(s.upload_id)}
+                >
+                  discard
+                </button>
+              </span>
+            ))}
+            <span className="text-xs text-slate-500">
+              Select the same file again to continue where it stopped.
+            </span>
           </div>
         </div>
       )}
