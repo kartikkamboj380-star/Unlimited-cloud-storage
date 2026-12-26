@@ -30,6 +30,8 @@ if (!apiId || !apiHash || !session) {
 
 function fail(message: string): never {
   console.error(`FAIL  ${message}`);
+  // the annotation shows up in the GitHub UI even when the log is truncated
+  console.error(`::error title=Direct upload failed::${message.replace(/\n/g, " | ").slice(0, 900)}`);
   process.exit(1);
 }
 
@@ -39,6 +41,7 @@ async function main(): Promise<void> {
     new StringSession(session)
   );
   console.log("connecting to Telegram over the WebSocket transport ...");
+  console.log(`node ${process.version}, websocket available: ${typeof WebSocket !== "undefined"}`);
   await client.connect();
   console.log(`connected as ${client.api?._id ?? "unknown"}`);
 
@@ -104,6 +107,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error("FAIL ", error);
+  const message = error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
+  console.error("FAIL ", message);
+  console.error(`::error title=Direct upload crashed::${message.replace(/\n/g, " | ").slice(0, 900)}`);
   process.exit(1);
 });
