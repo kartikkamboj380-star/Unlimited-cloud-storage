@@ -428,6 +428,9 @@ class TelegramStorage(StorageBackend):
             thumb_size="",
         )
         dc_id = getattr(doc, "dc_id", None) or self._client.session.dc_id
+        log.debug(
+            "opened part %s: document id=%s size=%s dc=%s", ref, doc.id, doc.size, dc_id
+        )
         return _TgPartHandle(ref=ref, size=doc.size, loc=loc, dc_id=dc_id)
 
     async def read_block(self, handle: PartHandle, offset: int, length: int) -> bytes:
