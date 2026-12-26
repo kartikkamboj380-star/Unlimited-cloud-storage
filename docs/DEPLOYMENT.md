@@ -38,7 +38,22 @@ The `Deploy & Verify` workflow runs on every push to `main`:
 - **Render**: a `render.yaml` blueprint is included — create a Blueprint instance from the repo, then paste the four `TELEGRAM_*` values into the dashboard.
 - **Fly.io**: `fly launch --no-deploy && fly secrets set TELEGRAM_API_ID=... TELEGRAM_API_HASH=... TELEGRAM_SESSION=... TELEGRAM_CHANNEL_ID=... && fly deploy` (a persistent volume is declared in `fly.toml`).
 
-## 5. Post-deploy checklist
+## 5. Verifying a deployment yourself
+
+`scripts/verify_deployment.py` runs a full user journey against a running
+deployment and checks the data that comes back out of Telegram (md5 + sha256 of
+every downloaded byte range, range requests, download tickets, duplicate
+detection, interrupted uploads, multi-user isolation, share links, cleanup):
+
+```bash
+python3 scripts/verify_deployment.py --base-url https://your-domain --expect-telegram
+```
+
+It prints one `PASS`/`FAIL` line per check and exits non-zero if anything
+failed. The same script runs automatically in CI against the container image
+(mock storage) and in the *Deploy & Verify* workflow against the real channel.
+
+## 6. Post-deploy checklist
 
 - [ ] `GET /api/health` returns `"status":"ok"` and `"mode":"telegram"`.
 - [ ] First registered user becomes admin (subsequent users are members; disable open registration with `REGISTRATION_ENABLED=false` if you want an invite-only instance).

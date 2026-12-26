@@ -1,7 +1,7 @@
 name: Diagnose Telegram session
 
-# Manual troubleshooting helper: inspects the *structure* of the configured
-# Telegram session (layout, lengths, DC id, server address) WITHOUT ever
+# Manual troubleshooting helper: reports the *structure* of the configured
+# Telegram session (lengths, layout, DC id, server address) without ever
 # printing the session string or the auth key bytes.
 
 on:
@@ -15,74 +15,11 @@ jobs:
     name: Inspect session structure
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Inspect the session payload structure
         env:
           TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
         run: |
-          python3 - <<'PY' > report.json
-          import base64, ipaddress, json, os, struct
-
-          raw = os.environ.get("TELEGRAM_SESSION", "")
-          s = raw.strip()
-          info = {
-              "raw_len": len(raw),
-              "stripped_len": len(s),
-              "first_char": s[:1],
-              "starts_with_version_prefix": s[:1] == "1",
-              "contains_whitespace": any(c.isspace() for c in s),
-              "charset_is_base64ish": all(c.isalnum() or c in "+/-_=" for c in s),
-              "api_id_present": bool(os.environ.get("TELEGRAM_API_ID")),
-              "channel_id": os.environ.get("TELEGRAM_CHANNEL_ID"),
-          }
-          payload = s[1:] if s[:1] == "1" else s
-          payload = "".join(payload.split())
-          try:
-              data = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
-          except Exception as exc:
-              info["decode_error"] = f"{type(exc).__name__}: {exc}"
-              print(json.dumps(info, indent=1))
-              raise SystemExit(0)
-          info["decoded_len"] = len(data)
-          # coarse entropy map: 'x' = non-zero block, '.' = all-zero block
-          info["map"] = "".join(
-              "x" if any(data[i : i + 16]) else "." for i in range(0, len(data), 16)
-          )
-          info["byte0"] = data[0]
-          try:
-              info["ipv4_at_1"] = ".".join(str(b) for b in data[1:5])
-              info["port_at_5"] = struct.unpack(">H", data[5:7])[0]
-          except Exception:
-              pass
-          try:
-              info["ipv6_at_1"] = str(ipaddress.ip_address(data[1:17]))
-          except Exception:
-              pass
-          info["port_last2"] = struct.unpack(">H", data[-2:])[0]
-          # longest non-zero run == the auth key
-          best = (0, 0)
-          i = 0
-          while i < len(data):
-              if data[i]:
-                  j = i
-                  while j < len(data) and data[j]:
-                      j += 1
-                  if j - i > best[1] - best[0]:
-                      best = (i, j)
-                  i = j
-              else:
-                  i += 1
-          info["longest_nonzero_run"] = [best[0], best[1], best[1] - best[0]]
-          print(json.dumps(info, indent=1))
-          PY
+          python3 scripts/inspect_session.py > report.json
           cat report.json
-          {
-            echo "::error title=Session structure::"
-            python3 -c "
-import json
-d = json.load(open('report.json'))
-for k, v in d.items():
-    print(f'{k}: {v}')
-"
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/annotate_report.py report.json "Session structure"

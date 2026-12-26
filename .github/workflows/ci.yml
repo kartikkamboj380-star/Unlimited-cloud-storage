@@ -86,14 +86,18 @@ jobs:
             sleep 1
           done
           curl -sf http://localhost:8000/api/health | grep -q '"status":"ok"'
-          # register + upload + download round trip inside the container
-          TOKEN=$(curl -sf http://localhost:8000/api/auth/register -H 'Content-Type: application/json' \
-            -d '{"email":"smoke@test.local","password":"SmokeTest1"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
-          head -c 100000 /dev/urandom > /tmp/asset.bin
-          FID=$(curl -sf "http://localhost:8000/api/files/upload?name=asset.bin&size=100000" \
-            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/octet-stream' \
-            --data-binary @/tmp/asset.bin | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
-          curl -sf http://localhost:8000/api/files/$FID/download -H "Authorization: Bearer $TOKEN" -o /tmp/out.bin
-          cmp /tmp/asset.bin /tmp/out.bin
           echo "Docker image smoke test passed"
           docker rm -f smoke > /dev/null
+
+      - name: End-to-end verification suite against the image
+        run: |
+          docker run -d --name e2e -p 8000:8000 \
+            -e TELEGRAM_MOCK=1 \
+            -e JWT_SECRET=ci-e2e-secret-ci-e2e-secret-0123456789 \
+            skyvault:ci-${{ github.sha }}
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 scripts/verify_deployment.py --base-url http://localhost:8000 --large-size-mb 12
+          docker rm -f e2e > /dev/null
