@@ -91,6 +91,26 @@ KEY_ALIAS="skyvault"
 KEY_PASSWORD="skyvault-release-2024"
 STOREPASS="$KEY_PASSWORD"
 
+# A deployment that owns a private key can hand it to the build through the
+# environment - the keystore arrives base64 encoded, the password and the
+# alias are plain text. When nothing is given, the key of the repository is
+# used, so that anybody can build the same signed package.
+if [ -n "${SKYVAULT_KEYSTORE_BASE64:-}" ]; then
+  KEYSTORE="$HERE/build/release-from-secret.jks"
+  KEY_ALIAS="${SKYVAULT_KEY_ALIAS:-skyvault}"
+  KEY_PASSWORD="${SKYVAULT_KEY_PASSWORD:-}"
+  STOREPASS="$KEY_PASSWORD"
+  mkdir -p "$(dirname "$KEYSTORE")"
+  printf '%s' "$SKYVAULT_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+  echo "==> the keystore of the environment is used"
+elif [ -n "${SKYVAULT_KEYSTORE_PATH:-}" ] && [ -f "$SKYVAULT_KEYSTORE_PATH" ]; then
+  KEYSTORE="$SKYVAULT_KEYSTORE_PATH"
+  KEY_ALIAS="${SKYVAULT_KEY_ALIAS:-skyvault}"
+  KEY_PASSWORD="${SKYVAULT_KEY_PASSWORD:-}"
+  STOREPASS="$KEY_PASSWORD"
+  echo "==> the keystore of the environment is used"
+fi
+
 if [ "$DEBUG" = "1" ]; then
   KEYSTORE="$HERE/build/debug.keystore"
   KEY_ALIAS="androiddebugkey"
