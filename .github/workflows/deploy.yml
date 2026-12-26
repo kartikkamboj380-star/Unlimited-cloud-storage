@@ -138,7 +138,10 @@ jobs:
           if [ "$RC" -ne 0 ]; then
             echo "::error title=E2E verification failed::${SUMMARY}"
             echo "::error title=E2E output::$(tail -25 e2e.log | tr '\n' '|' | head -c 1800)"
-            echo "::error title=Container logs::$(docker logs skyvault-verify 2>&1 | tail -40 | tr '\n' '|' | head -c 1800)"
+            docker logs skyvault-verify > container.log 2>&1 || true
+            echo "::error title=App errors::$(grep -E 'skyvault|incomplete reconstruction|StorageError|download of file|block part|opened part' container.log | head -25 | tr '\n' '|' | head -c 1800)"
+            echo "::error title=Container logs (head)::$(head -35 container.log | tr '\n' '|' | head -c 1800)"
+            echo "::error title=Container logs (tail)::$(tail -25 container.log | tr '\n' '|' | head -c 1800)"
             exit 1
           fi
           echo "::error title=E2E verification passed::${SUMMARY}"

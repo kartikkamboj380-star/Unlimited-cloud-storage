@@ -102,6 +102,15 @@ class FileService:
         async def fetch(plan: _BlockPlan) -> bytes:
             handle = await get_handle(plan.part)
             data = await self.storage.read_block(handle, plan.fetch_off, plan.fetch_len)
+            log.debug(
+                "block part=%s off=%s len=%s got=%s take=%s trim=%s",
+                plan.part.idx,
+                plan.fetch_off,
+                plan.fetch_len,
+                len(data),
+                plan.take,
+                plan.trim,
+            )
             if plan.trim:
                 data = data[plan.trim :]
             return data[: plan.take]
@@ -124,9 +133,27 @@ class FileService:
                     delivered += len(data)
                     yield data
             if delivered != total:
+                log.error(
+                    "incomplete reconstruction for file %s: got %s of %s bytes "
+                    "(%s blocks, parts=%s)",
+                    file_row.id,
+                    delivered,
+                    total,
+                    len(plans),
+                    [(p.part.idx, p.fetch_off, p.fetch_len, p.take) for p in plans][:8],
+                )
                 raise StorageError(
                     f"incomplete reconstruction: got {delivered} of {total} bytes"
                 )
+        except Exception:
+            log.exception(
+                "download of file %s failed (range %s-%s, %s blocks)",
+                file_row.id,
+                start,
+                end,
+                len(plans),
+            )
+            raise
         finally:
             for fut in inflight:
                 if not fut.done():
