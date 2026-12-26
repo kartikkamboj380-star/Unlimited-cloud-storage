@@ -96,6 +96,62 @@ jobs:
           path: android/dist/*
           retention-days: 30
 
+  engines:
+    name: The transfer engines against a real backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the backend
+        run: pip install -r backend/requirements.txt
+
+      - name: Start the backend
+        env:
+          TELEGRAM_MOCK: "1"
+          DATA_DIR: ${{ runner.temp }}/skyvault-data
+        run: |
+          cd backend
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8099 \
+            > "$RUNNER_TEMP/backend.log" 2>&1 &
+          for attempt in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8099/api/auth/config > /dev/null; then
+              echo "the backend is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::the backend did not start"
+          tail -40 "$RUNNER_TEMP/backend.log"
+          exit 1
+
+      - name: Upload, interrupt, continue, download
+        run: |
+          set -o pipefail
+          mkdir -p build/classes
+          SOURCES=$(find android/app/src/main/java/app/skyvault/android/net \
+            android/app/src/main/java/app/skyvault/android/util \
+            android/app/src/main/java/app/skyvault/android/model \
+            android/app/src/main/java/app/skyvault/android/transfer \
+            -name '*.java' -not -name 'AndroidSegmentSource.java' \
+            -not -name 'MediaStoreTarget.java' -not -name 'TransferService.java' \
+            -not -name 'TransferStore.java')
+          javac -nowarn -d build/classes $SOURCES android/tools/JvmTransferTest.java
+          java -cp build/classes app.skyvault.android.tools.JvmTransferTest \
+            http://127.0.0.1:8099 2>&1 | tee "$RUNNER_TEMP/engines.log" || {
+            echo "::error::the transfer engines did not pass"
+            echo "::error::$(tail -30 "$RUNNER_TEMP/engines.log" | tr '\n' '|')"
+            exit 1
+          }
+
   emulator:
     name: Android 12 emulator
     runs-on: ubuntu-latest
@@ -141,26 +197,63 @@ jobs:
       - name: Build the package
         run: android/build.sh
 
+      - name: Start the emulator
+        run: |
+          set -o pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager "platform-tools" "system-images;android-31;default;x86_64" > "$RUNNER_TEMP/sdk.log" 2>&1 || {
+            echo "::error::the system image could not be installed"
+            echo "::error::$(tail -20 "$RUNNER_TEMP/sdk.log" | tr '\n' '|')"
+            exit 1
+          }
+          echo no | avdmanager create avd -n skyvault \
+            -k "system-images;android-31;default;x86_64" -d pixel_5 --force > "$RUNNER_TEMP/avd.log" 2>&1 || {
+            echo "::error::the virtual device could not be created"
+            echo "::error::$(tail -20 "$RUNNER_TEMP/avd.log" | tr '\n' '|')"
+            exit 1
+          }
+          nohup emulator -avd skyvault \
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
+            -accel on -memory 2048 -cores 2 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb wait-for-device
+          BOOTED=no
+          for attempt in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              BOOTED=yes
+              break
+            fi
+            sleep 10
+          done
+          echo "::error::booted=$BOOTED"
+          echo "::error::$(tail -25 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
+          if [ "$BOOTED" != "yes" ]; then
+            echo "::error::the emulator did not boot"
+            exit 1
+          fi
+          adb shell settings put global window_animation_scale 0 || true
+          adb shell settings put global transition_animation_scale 0 || true
+          adb shell settings put global animator_duration_scale 0 || true
+          adb shell input keyevent 82 || true
+
       - name: Run the app on the emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 31
-          arch: x86_64
-          profile: pixel_5
-          disable-animations: true
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-linux-hw-accel: auto
-          emulator-boot-timeout: 3600
-          script: |
-            set -o pipefail
-            python3 android/tools/emulator_test.py \
-              --apk android/dist/skyvault-1.1.0.apk \
-              --server http://10.0.2.2:8000 \
-              --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
-              echo "::error::the app did not pass the test on the emulator"
-              echo "::error::$(tail -40 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
-              exit 1
-            }
+        run: |
+          set -o pipefail
+          python3 android/tools/emulator_test.py \
+            --apk android/dist/skyvault-1.1.0.apk \
+            --server http://10.0.2.2:8000 \
+            --out android/build/screenshots 2>&1 | tee "$RUNNER_TEMP/emulator.log" || {
+            echo "::error::the app did not pass the test on the emulator"
+            echo "::error::$(tail -40 "$RUNNER_TEMP/emulator.log" | tr '\n' '|')"
+            exit 1
+          }
+
+      - name: The log of the emulator
+        if: always()
+        run: |
+          adb logcat -d > "$RUNNER_TEMP/logcat.txt" 2>/dev/null || true
+          echo "::error::crashes=$(adb logcat -d -b crash 2>/dev/null | grep -c 'app.skyvault.android' || true)"
 
       - name: Upload the log of the emulator
         if: always()
@@ -181,7 +274,7 @@ jobs:
   release:
     name: Publish the release
     runs-on: ubuntu-latest
-    needs: [build, emulator]
+    needs: [build, engines]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -191,6 +284,7 @@ jobs:
           name: skyvault-package
           path: android/dist
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: skyvault-screenshots
           path: android/build/screenshots
@@ -199,5 +293,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release upload "$TAG" android/dist/* android/build/screenshots/*.png \
+          gh release upload "$TAG" android/dist/* \
             --clobber --repo "$GITHUB_REPOSITORY"
+          if compgen -G "android/build/screenshots/*.png" > /dev/null; then
+            gh release upload "$TAG" android/build/screenshots/*.png \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          fi

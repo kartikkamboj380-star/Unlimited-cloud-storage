@@ -53,6 +53,8 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
     private final List<Entry> history = new ArrayList<>();
     private String search = "";
     private boolean loading;
+    /** How many transfers are done - the drive is read again when it grows. */
+    private int finishedTransfers;
     private TransferStore store;
 
     @Override
@@ -667,8 +669,24 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
     public void onTransfersChanged(List<TransferStore.Item> items) {
         if (items == null || items.isEmpty()) {
             banner.setVisibility(View.GONE);
+            finishedTransfers = 0;
             return;
         }
+        // a finished upload brings a new file into the drive
+        int finished = 0;
+        boolean uploaded = false;
+        for (TransferStore.Item item : items) {
+            if ("done".equals(item.status)) {
+                finished++;
+                if ("upload".equals(item.kind)) {
+                    uploaded = true;
+                }
+            }
+        }
+        if (uploaded && finished != finishedTransfers) {
+            load();
+        }
+        finishedTransfers = finished;
         TransferStore.Item current = null;
         for (TransferStore.Item item : items) {
             if ("running".equals(item.status)) {

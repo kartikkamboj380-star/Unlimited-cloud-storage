@@ -283,6 +283,14 @@ public class TransferService extends Service {
                 item.message = note;
                 store.save(item);
             }
+
+            @Override
+            public void onSession(String uploadId) {
+                // the session is the state of the upload - it has to survive
+                // an interruption, so that the next attempt continues
+                item.remoteId = uploadId;
+                store.save(item);
+            }
         };
 
         Engines.UploadResult result = Engines.upload(api, source, item.folderId, item.remoteId,

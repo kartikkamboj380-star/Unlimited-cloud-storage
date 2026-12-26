@@ -60,6 +60,19 @@ class Adb:
     def shell(self, command: str, timeout: int = 120) -> str:
         return self.run("shell", command, timeout=timeout)
 
+    def run_binary(self, *args: str, timeout: int = 120) -> bytes:
+        """Runs a command and keeps the output as it is (a picture)."""
+        command = [self.adb]
+        if self.serial:
+            command += ["-s", self.serial]
+        command += list(args)
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=timeout)
+        if result.returncode != 0:
+            raise RuntimeError(f"{' '.join(command)} failed:\n"
+                               + result.stderr.decode("utf-8", "replace"))
+        return result.stdout
+
     def install(self, apk: str) -> None:
         out = self.run("install", "-r", "-g", apk, timeout=300)
         if "Success" not in out:
@@ -136,6 +149,17 @@ def find(nodes: list[Node], text: str | None = None, rid: str | None = None,
     return None
 
 
+def find_by_desc(adb: Adb, words: list[str]) -> Node | None:
+    """Finds a button by what it says (the description of the button)."""
+    for node in dump(adb):
+        if not node.desc:
+            continue
+        for word in words:
+            if word.lower() in node.desc.lower():
+                return node
+    return None
+
+
 def wait_for(adb: Adb, timeout: float = 30, **criteria) -> Node | None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -159,9 +183,9 @@ class Test:
     def screenshot(self, name: str) -> str:
         self.step += 1
         path = os.path.join(self.out, f"{self.step:02d}-{name}.png")
-        data = self.adb.run("exec-out", "screencap", "-p", timeout=60)
+        data = self.adb.run_binary("exec-out", "screencap", "-p", timeout=120)
         with open(path, "wb") as handle:
-            handle.write(data.encode("latin-1"))
+            handle.write(data)
         print(f"  screenshot: {path}")
         return path
 
@@ -243,13 +267,19 @@ class Test:
         time.sleep(2)
         self.screenshot("picker")
 
-        entry = wait_for(self.adb, timeout=30, text=FILE_NAME)
+        entry = wait_for(self.adb, timeout=25, text=FILE_NAME)
         if entry is None:
-            downloads = find(dump(self.adb), text="Downloads")
+            # the picker opens with the recent files - the folder of the
+            # downloads is behind the button with the roots
+            drawer = find_by_desc(self.adb, ["root", "drawer", "navigation"])
+            if drawer is not None:
+                self.tap(drawer)
+                time.sleep(1.5)
+            downloads = wait_for(self.adb, timeout=20, text="Downloads")
             if downloads is not None:
                 self.tap(downloads)
-                time.sleep(1.5)
-                entry = wait_for(self.adb, timeout=30, text=FILE_NAME)
+                time.sleep(2)
+            entry = wait_for(self.adb, timeout=25, text=FILE_NAME)
         if entry is None:
             raise RuntimeError("the file of the test did not appear in the picker")
         self.tap(entry)

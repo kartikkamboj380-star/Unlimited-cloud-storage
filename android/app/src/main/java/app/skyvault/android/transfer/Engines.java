@@ -39,6 +39,16 @@ public final class Engines {
         /** A short note for the user (a segment is done, ...). */
         default void onNote(String note) {
         }
+
+        /**
+         * The session of the upload on the server.
+         *
+         * The session is the state that is needed to continue an upload
+         * that was interrupted - the app writes it to the disk, so that the
+         * next attempt continues instead of starting over.
+         */
+        default void onSession(String uploadId) {
+        }
     }
 
     /** Thrown when the user cancelled the transfer. */
@@ -102,6 +112,9 @@ public final class Engines {
             missing = null;
             if (sessionId.isEmpty()) {
                 throw new IOException("the server did not return an upload session");
+            }
+            if (listener != null) {
+                listener.onSession(sessionId);
             }
         } else {
             Map<String, Object> state = api.uploadState(sessionId);
