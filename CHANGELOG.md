@@ -60,9 +60,17 @@ engine uploads the same file against a real backend in the job beside it.
 block** and returned a stream built on that descriptor: Java closes the
 descriptor as the block is left, which happens in the middle of the `return`, so
 every upload was handed a stream over a closed file. The descriptor is now kept
-alive by the stream itself (`DescriptorInputStream` closes both), an offset to
-resume from is *jumped to* with the channel instead of read over, and a failed
-transfer prints the reason on the screen instead of the word *error* alone.
+alive by the stream itself, an offset to resume from is *jumped to* with the
+channel instead of read over, and a failed transfer prints the reason on the
+screen instead of the word *error* alone.
+- The reason turned out to be a second fault of the same kind: *"read failed:
+  EBADF (Bad file descriptor)"*. A `FileInputStream` made from a descriptor does
+  not duplicate it, so closing the stream **and** the descriptor hands the same
+  number back twice — and whatever opened a socket in between has its socket
+  closed instead. The descriptor is closed once, by the object that owns it, and
+  a file read from the beginning is left to the stream of the provider, which
+  owns its descriptor already. The name of the failing class is shown with the
+  reason now, on the screen and in the test.
 
 ### Fixed — the test that could not see a signed-in app
 

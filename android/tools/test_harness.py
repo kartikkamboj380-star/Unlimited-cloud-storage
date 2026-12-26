@@ -277,10 +277,19 @@ def test_the_descriptor_outlives_its_block() -> None:
         source = handle.read()
     check("the descriptor of the upload is not opened in a block that closes it",
           "try (android.os.ParcelFileDescriptor" not in source)
+    check("a file read from the beginning is left to the stream of the provider",
+          "if (offset <= 0) {" in source and "resolver.openInputStream(uri);" in source)
+    check("the descriptor is only taken into the hands of the app where it seeks",
+          source.index("if (offset <= 0) {") < source.index("openFileDescriptor(uri"))
     check("a class of its own keeps the two together",
           "class DescriptorInputStream" in source)
     check("the descriptor is closed with the stream",
           "closeQuietly(descriptor);" in source.split("class DescriptorInputStream")[1])
+    body = source.split("class DescriptorInputStream")[1]
+    check("the descriptor of the file is closed once, not twice",
+          "closeQuietly(stream);" not in body and "closeQuietly(descriptor);" in body)
+    check("a stream that was closed says so instead of reading a dead descriptor",
+          "the file is closed" in body and "private boolean closed" in body)
     check("an offset is jumped to instead of read over",
           "channel.position(offset)" in source and "jump(file, offset)" in source)
     check("a file that cannot be jumped in is still walked to the offset",

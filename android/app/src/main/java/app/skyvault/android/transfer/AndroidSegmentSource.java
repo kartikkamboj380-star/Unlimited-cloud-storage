@@ -87,6 +87,19 @@ public class AndroidSegmentSource implements SegmentSource {
      * an upload of that fails before a single byte has left the phone.
      */
     private InputStream openStream(long offset) throws IOException {
+        if (offset <= 0) {
+            // Nothing has to be jumped to, so nothing has to be owned: the
+            // stream of the provider is given to us with its descriptor
+            // attached to it, and the framework closes that descriptor exactly
+            // once, when the stream is closed. The app only takes the
+            // descriptor into its own hands where it needs to seek.
+            InputStream in = resolver.openInputStream(uri);
+            if (in == null) {
+                throw new IOException("the file could not be opened");
+            }
+            return in;
+        }
+
         android.os.ParcelFileDescriptor descriptor = null;
         try {
             descriptor = resolver.openFileDescriptor(uri, "r");
@@ -99,9 +112,7 @@ public class AndroidSegmentSource implements SegmentSource {
             try {
                 if (descriptor.getStatSize() > 0) {
                     FileInputStream file = new FileInputStream(descriptor.getFileDescriptor());
-                    if (offset > 0) {
-                        jump(file, offset);
-                    }
+                    jump(file, offset);
                     return new DescriptorInputStream(file, descriptor);
                 }
             } catch (IOException | RuntimeException exc) {
@@ -154,12 +165,20 @@ public class AndroidSegmentSource implements SegmentSource {
     /**
      * A stream of the file, with the descriptor that makes it possible.
      *
-     * Both are closed by whoever closes the stream - which is the only way the
-     * descriptor can outlive the block that opened it.
+     * The stream and the descriptor stand on **one** file descriptor: a
+     * {@code FileInputStream} made from a descriptor does not duplicate it, it
+     * uses the very number. So exactly one of the two may close it - and it has
+     * to be the descriptor, which is the object that owns it. Closing both is
+     * not a harmless double close: the number is handed back to the operating
+     * system by the first close, and anything that opens a file or a socket
+     * between the two closes has *that* one closed instead - which shows up
+     * somewhere else entirely, as "read failed: EBADF" on a network connection
+     * that had nothing to do with the file.
      */
     static final class DescriptorInputStream extends InputStream {
         private final FileInputStream stream;
         private final android.os.ParcelFileDescriptor descriptor;
+        private boolean closed;
 
         DescriptorInputStream(FileInputStream stream, android.os.ParcelFileDescriptor descriptor) {
             this.stream = stream;
@@ -168,27 +187,42 @@ public class AndroidSegmentSource implements SegmentSource {
 
         @Override
         public int read() throws IOException {
+            requireOpen();
             return stream.read();
         }
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
+            requireOpen();
             return stream.read(buffer, offset, length);
         }
 
         @Override
         public long skip(long bytes) throws IOException {
+            requireOpen();
             return stream.skip(bytes);
         }
 
         @Override
         public int available() throws IOException {
+            requireOpen();
             return stream.available();
+        }
+
+        private void requireOpen() throws IOException {
+            if (closed) {
+                throw new IOException("the file is closed");
+            }
         }
 
         @Override
         public void close() {
-            closeQuietly(stream);
+            if (closed) {
+                return;
+            }
+            closed = true;
+            // the stream is deliberately not closed - it would close the same
+            // descriptor a second time
             closeQuietly(descriptor);
         }
     }

@@ -281,14 +281,18 @@ public class TransferService extends Service {
                 next.message = "paused";
                 store.save(next);
             } catch (IOException exc) {
-                Log.w(TAG, "the transfer failed: " + exc.getMessage());
+                Log.w(TAG, "the transfer failed: " + exc.getMessage(), exc);
                 next.status = "error";
-                next.message = exc.getMessage() == null ? "the transfer failed" : exc.getMessage();
+                next.message = exc.getClass() == java.io.IOException.class || exc.getMessage() == null
+                        ? (exc.getMessage() == null ? "the transfer failed" : exc.getMessage())
+                        : exc.getClass().getSimpleName() + ": " + exc.getMessage();
                 store.save(next);
             } catch (RuntimeException exc) {
                 Log.w(TAG, "the transfer failed", exc);
                 next.status = "error";
-                next.message = "the transfer failed";
+                next.message = exc.getMessage() == null && exc.getClass() != null
+                        ? "the transfer failed: " + exc.getClass().getSimpleName()
+                        : exc.getClass().getSimpleName() + ": " + exc.getMessage();
                 store.save(next);
             } finally {
                 token = null;
