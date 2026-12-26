@@ -60,6 +60,15 @@ jobs:
             exit 1
           fi
 
+      - name: Look at the secrets of the repository
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE ANDROID_KEY_PASSWORD \
+            SKYVAULT_KEYSTORE_BASE64 SKYVAULT_KEY_PASSWORD ANDROID_KEY_ALIAS \
+            TELEGRAM_SESSION TELEGRAM_API_ID; do
+            value="${{ secrets.$name }}"
+            echo "::error::$name=$( [ -n "$value" ] && echo present || echo missing )"
+          done
+
       - name: Get bundletool
         run: |
           curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
