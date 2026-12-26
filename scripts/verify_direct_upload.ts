@@ -94,7 +94,7 @@ async function main(): Promise<void> {
   const messages = await client.invoke(
     new Api.channels.GetMessages({
       channel: new Api.InputPeerChannel({
-        channelId: BigInt(channel.id),
+        channelId: BigInt(String(channel.id)),
         accessHash: BigInt(String(channel.accessHash)),
       }),
       id: [result.messageId],
@@ -115,7 +115,14 @@ async function main(): Promise<void> {
 
   // Clean up: remove the document and the temporary channel.
   await client.invoke(new Api.messages.DeleteMessages({ id: [result.messageId], revoke: true }));
-  await client.invoke(new Api.channels.DeleteChannel({ channel: channel.id }));
+  await client.invoke(
+    new Api.channels.DeleteChannel({
+      channel: new Api.InputChannel({
+        channelId: BigInt(String(channel.id)),
+        accessHash: BigInt(String(channel.accessHash)),
+      }),
+    })
+  );
   console.log("PASS  the test channel was removed again");
   await client.disconnect();
   console.log("\n3/3 checks passed - the file never touched the application server");

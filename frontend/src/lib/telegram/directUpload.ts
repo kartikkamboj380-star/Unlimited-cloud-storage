@@ -76,6 +76,25 @@ export interface DirectClient {
   getEntity(peer: unknown): Promise<unknown>;
 }
 
+/**
+ * The Telegram library only accepts real buffers for binary fields - in the
+ * browser that is the `buffer` polyfill, on the server the node builtin. The
+ * module is loaded on demand so the polyfill stays out of the main bundle.
+ */
+type BufferLike = { from(data: Uint8Array): Uint8Array };
+type BufferModule = { Buffer: BufferLike };
+
+let bufferModule: Promise<BufferModule> | null = null;
+
+function telegramBuffer(): Promise<BufferModule> {
+  if (!bufferModule) {
+    bufferModule = import("buffer").then(
+      (module) => module as unknown as BufferModule
+    );
+  }
+  return bufferModule;
+}
+
 function randomLong() {
   // Telegram uses a random 64 bit id for an upload.
   let out = bigInteger.zero;
@@ -115,6 +134,7 @@ export async function uploadDirect(
 ): Promise<DirectUploadResult> {
   const { file, name, caption, target, onProgress, signal, workers = 4 } = options;
   const Api = await telegramApi();
+  const { Buffer } = await telegramBuffer();
   const size = file.size;
   const partCount = Math.max(1, Math.ceil(size / PART_BLOCK));
   const fileId = randomLong();
@@ -132,7 +152,7 @@ export async function uploadDirect(
       if (index >= partCount) return;
       const start = index * PART_BLOCK;
       const slice = file.slice(start, Math.min(size, start + PART_BLOCK));
-      const buffer = new Uint8Array(await slice.arrayBuffer());
+      const buffer = Buffer.from(new Uint8Array(await slice.arrayBuffer()));
       if (size <= SMALL_FILE_LIMIT) {
         await client.invoke(
           new Api.upload.SaveFilePart({ fileId, filePart: index, bytes: buffer })
