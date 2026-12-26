@@ -34,6 +34,18 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
+# What the drive of the app says about itself. The list of files is the first
+# thing to look for, but it is missing while the folder is empty, so the words
+# of the empty folder and the bar of the navigation are taken as the same
+# answer: the person using the app is signed in and looking at their files.
+DRIVE_MARKS = ("list", "emptyText", "accountEmail")
+
+
+def shows_the_drive(nodes: list["Node"]) -> bool:
+    """Whether this screen is the drive - see `Test.on_drive`."""
+    return any(find(nodes, rid=rid) is not None for rid in DRIVE_MARKS)
+
+
 PACKAGE = "app.skyvault.android"
 EMAIL = "tester@example.com"
 PASSWORD = "secret1234"
@@ -432,23 +444,43 @@ class Test:
             f"am start -W -n {PACKAGE}/.MainActivity --es server {self.server}")
         time.sleep(3)
 
+    def on_drive(self, nodes: list[Node] | None = None) -> bool:
+        """Whether the app shows the drive, with files or without them.
+
+        A drive with nothing in it is the hard case, and the one that was
+        missed: an empty Android list keeps its rows to itself, so the only
+        things the screen says about itself are the words of the empty folder
+        and the bar of the navigation. Asking for the list alone therefore
+        says "no" to a drive that is ready and waiting.
+        """
+        if nodes is None:
+            nodes = dump(self.adb)
+        return shows_the_drive(nodes)
+
     def where(self) -> str:
         """The screen the app is on, in the words of the app itself."""
         nodes = dump(self.adb)
         if not nodes:
             return "(the screen could not be dumped)"
-        for name, rid in (("the drive", "list"), ("the sign in", "signIn"),
-                          ("the account", "accountEmail"), ("the transfers", "transferText"),
-                          ("the empty drive", "emptyText")):
+        if self.on_drive(nodes):
+            if find(nodes, rid="emptyText") is not None and find(nodes, rid="list") is None:
+                return "the empty drive"
+            return "the drive"
+        for name, rid in (("the sign in", "signIn"), ("the account", "accountEmail"),
+                          ("the transfers", "transferText")):
             if find(nodes, rid=rid) is not None:
                 return name
         return "something else: " + screen_summary(nodes)
 
     def what_went_wrong(self) -> str:
         """The last words of the app in the log of the phone."""
-        answer = self.adb.shell(f"logcat -d -s SkyVault:W ActivityManager:I | tail -30")
+        answer = self.adb.shell(
+            "logcat -d -s SkyVault:W SkyVault:I AndroidRuntime:E ActivityManager:I")
         lines = [line for line in answer.splitlines()
-                 if "SkyVault" in line or "Exception" in line][-12:]
+                 if "SkyVault" in line or "Exception" in line][-14:]
+        if not lines:
+            return "(nothing in the log of the app)"
+        return "\n".join(lines)
         return "\n".join(lines) if lines else "(nothing in the log of the app)"
 
     def fill_login(self) -> None:
@@ -464,7 +496,7 @@ class Test:
         """
         for attempt in range(3):
             self.start()
-            if find(dump(self.adb), rid="list") is not None:
+            if self.on_drive():
                 return False  # somebody is signed in already
             if wait_for(self.adb, timeout=25, rid="signIn") is None:
                 print(f"  the app is on {self.where()}")
@@ -631,7 +663,7 @@ class Test:
             # that it worked, and the words of the screen say why it did not
             for _ in range(30):
                 nodes = dump(self.adb)
-                if find(nodes, rid="list") is not None:
+                if self.on_drive(nodes):
                     made = True
                     break
                 error = find(nodes, rid="error")
@@ -661,7 +693,12 @@ class Test:
                                        + self.where())
                 self.tap(sign_in)
 
-        drive = wait_for(self.adb, timeout=120, rid="list")
+        drive = None
+        for _ in range(40):
+            if self.on_drive():
+                drive = True
+                break
+            time.sleep(3)
         if drive is None:
             self.screenshot("sign-in-failed")
             error = find(dump(self.adb), rid="error")

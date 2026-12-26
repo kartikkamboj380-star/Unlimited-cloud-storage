@@ -230,6 +230,35 @@ def test_two_addresses() -> None:
           "{self.local}/api/public/shares/" in text)
 
 
+def test_the_empty_drive_is_a_drive() -> None:
+    """A folder with nothing in it is still the drive.
+
+    The sign in was proven and the app was looking at the empty drive, and the
+    test declared it a failure - because it asked the screen for the list of
+    files, and an Android list with no rows has nothing to say about itself.
+    """
+    print("== the drive with nothing in it")
+    def screen(*children):
+        root = node(clazz="android.widget.FrameLayout")
+        for child in children:
+            root.append(child)
+        return dump_of(root)
+
+    empty = screen(node("app.skyvault.android:id/emptyText",
+                        "This folder is empty", "[0,900][1080,1000]"),
+                   node("app.skyvault.android:id/fab", "", "[880,1900][1040,2060]"))
+    full = screen(node("app.skyvault.android:id/list", "", "[0,300][1080,1900]"),
+                  node("app.skyvault.android:id/fab", "", "[880,1900][1040,2060]"))
+    nav = screen(node("app.skyvault.android:id/accountEmail", "tester@example.com",
+                      "[0,2200][500,2280]"))
+    login = screen(node("app.skyvault.android:id/signIn", "Sign in",
+                        "[40,1500][1040,1640]", clazz="android.widget.Button"))
+    check("a drive with files is the drive", harness.shows_the_drive(full))
+    check("a drive without files is the drive too", harness.shows_the_drive(empty))
+    check("the bar of the navigation is enough", harness.shows_the_drive(nav))
+    check("the sign in is not the drive", not harness.shows_the_drive(login))
+
+
 def test_api_assumptions() -> None:
     """The mistakes this harness has already made, kept from coming back.
 
@@ -279,6 +308,7 @@ def main() -> int:
     test_adb_resolution()
     test_typing()
     test_two_addresses()
+    test_the_empty_drive_is_a_drive()
     test_http_verbs()
     test_api_assumptions()
     print()
