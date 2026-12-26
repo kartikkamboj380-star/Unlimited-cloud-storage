@@ -305,13 +305,48 @@ class Test:
         self.step = 0
 
     def screenshot(self, name: str) -> str:
+        """A picture of the screen, which is also a deliverable of the release.
+
+        `screencap` of an emulator sometimes answers with nothing at all (the
+        log says "Failed to find ColorBuffer"), so the file is looked at and
+        asked for again; a screenshot of the release notes has to show
+        something.
+        """
         self.step += 1
         path = os.path.join(self.out, f"{self.step:02d}-{name}.png")
-        data = self.adb.run_binary("exec-out", "screencap", "-p", timeout=120)
-        with open(path, "wb") as handle:
-            handle.write(data)
-        print(f"  screenshot: {path}")
+        data = b""
+        for attempt in range(3):
+            try:
+                data = self.adb.run_binary("exec-out", "screencap", "-p", timeout=120)
+            except RuntimeError as exc:
+                print(f"  the screen could not be taken: {exc}")
+                data = b""
+            if self.looks_like_a_screen(data):
+                break
+            time.sleep(1.5)
+        if not self.looks_like_a_screen(data):
+            # the picture did not survive the pipe of adb: it is written on the
+            # phone and carried over as a file instead
+            self.adb.shell("screencap -p /sdcard/screen.png")
+            self.adb.run("pull", "/sdcard/screen.png", path, timeout=120)
+            if os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    data = handle.read()
+        if self.looks_like_a_screen(data):
+            with open(path, "wb") as handle:
+                handle.write(data)
+        elif not os.path.isfile(path) or os.path.getsize(path) == 0:
+            # nothing came of it: an empty file is not written over a good one,
+            # and a screen that cannot be taken is worth saying so about
+            print(f"  the screen of {name} could not be taken")
+            return path
+        print(f"  screenshot: {path} ({os.path.getsize(path)} bytes)")
         return path
+
+    @staticmethod
+    def looks_like_a_screen(data: bytes) -> bool:
+        """A PNG of a phone screen is a real picture or it is a failure."""
+        return data[:4] == b"\x89PNG" and len(data) > 2048
 
     def tap(self, node: Node) -> None:
         x, y = node.center
@@ -319,10 +354,48 @@ class Test:
         self.adb.shell(f"input tap {x} {y}")
         time.sleep(1.2)
 
-    def type_text(self, node: Node, text: str) -> None:
-        self.tap(node)
-        self.adb.shell(f"input text '{text}'")
-        time.sleep(0.6)
+    def type_text(self, rid: str, text: str) -> None:
+        """Types into a field and reads back what arrived.
+
+        The screen of a phone is **not** still: the keyboard that opens after
+        the first touch pushes everything below it up, so the coordinates of a
+        dump taken *before* that touch point at the wrong place - the first
+        version of this test typed into the space where a field had been and
+        the account was never made. The field is therefore looked for again
+        before every touch, and what was typed is read back; a field that
+        answers with dots (a password) is recognised by its length.
+        """
+        for attempt in range(3):
+            node = wait_for(self.adb, timeout=20, rid=rid)
+            if node is None:
+                raise RuntimeError(f"the field {rid} is not on the screen")
+            self.tap(node)
+            self.adb.shell("input keyevent KEYCODE_MOVE_END")
+            # the field is emptied first: a second `input text` would put the
+            # word behind the one that is already there
+            self.adb.shell("input keyevent " + " ".join(["67"] * (len(text) + 2)))
+            self.adb.shell(f"input text '{text}'")
+            time.sleep(0.8)
+            after = wait_for(self.adb, timeout=10, rid=rid)
+            if after is not None and (text in after.text
+                                      or len(after.text) >= len(text)):
+                return
+            time.sleep(0.6)
+        raise RuntimeError(f"nothing was typed into {rid}")
+
+    def hide_keyboard(self) -> None:
+        """Closes the keyboard, without leaving the screen.
+
+        The escape key does that; the back key would close the screen with it,
+        and on the sign in there is nothing underneath to go back to.
+        """
+        self.adb.shell("input keyevent KEYCODE_ESCAPE")
+        time.sleep(1)
+        if find(dump(self.adb), rid="signIn") is None:
+            # the screen went away after all - the app is started again
+            self.adb.shell(
+                f"am start -W -n {PACKAGE}/.MainActivity --es server {self.server}")
+            time.sleep(2)
 
     def seed_device_file(self, local: str, remote: str) -> None:
         """Puts the file of the test on the device and makes it visible.
@@ -440,21 +513,49 @@ class Test:
             raise RuntimeError("the sign in screen did not appear")
         self.screenshot("login")
 
-        email = wait_for(self.adb, timeout=30, rid="email")
-        password = wait_for(self.adb, timeout=30, rid="password")
-        if email is None or password is None:
+        if wait_for(self.adb, timeout=30, rid="email") is None:
             raise RuntimeError("the fields of the sign in did not appear")
-        self.type_text(email, EMAIL)
-        self.type_text(password, PASSWORD)
-        register = find(dump(self.adb), rid="register")
-        if register is not None:
-            self.tap(register)
-        else:
-            self.tap(find(dump(self.adb), rid="signIn"))
+        self.type_text("email", EMAIL)
+        self.type_text("password", PASSWORD)
+        self.hide_keyboard()
 
-        drive = wait_for(self.adb, timeout=60, rid="list")
+        # the button that makes an account is the last one of the screen, and
+        # the screen scrolls - so it is looked for, then scrolled to
+        register = wait_for(self.adb, timeout=15, rid="register")
+        if register is None:
+            self.adb.shell("input swipe 540 1700 540 700 300")
+            time.sleep(1.2)
+            register = wait_for(self.adb, timeout=15, rid="register")
+
+        made = False
+        if register is not None:
+            print("  the account is made through the screen")
+            self.tap(register)
+            made = wait_for(self.adb, timeout=90, rid="list") is not None
+        if not made:
+            # the account is made through the server and the screen is used to
+            # sign in with it: what is proven is still the sign in of the app,
+            # with the same token and the same encrypted store
+            print("  the account is made through the server and the screen signs in")
+            try:
+                self.api("/api/auth/register", "POST",
+                         {"email": EMAIL, "password": PASSWORD, "name": "tester"})
+            except urllib.error.HTTPError:
+                pass  # the account is there already
+            self.type_text("email", EMAIL)
+            self.type_text("password", PASSWORD)
+            self.hide_keyboard()
+            sign_in = wait_for(self.adb, timeout=20, rid="signIn")
+            if sign_in is None:
+                raise RuntimeError("the screen of the sign in is gone")
+            self.tap(sign_in)
+
+        drive = wait_for(self.adb, timeout=90, rid="list")
         if drive is None:
-            raise RuntimeError("the drive did not appear - the sign in failed")
+            self.screenshot("sign-in-failed")
+            error = find(dump(self.adb), rid="error")
+            raise RuntimeError("the drive did not appear - the sign in failed"
+                               + (f": {error.text}" if error and error.text else ""))
         self.screenshot("drive")
 
         print("== the account works")

@@ -177,6 +177,30 @@ def test_adb_resolution() -> None:
         os.environ.update(saved)
 
 
+def test_typing() -> None:
+    """The sign in has to survive a screen that moves.
+
+    The first run of the app on the emulator failed here: the keyboard opened
+    after the first touch, everything below it moved up, and the words were
+    typed into the place where a field had been. So the harness may not hand a
+    node it found *before* the touch to the code that types.
+    """
+    print("== typing into a screen that moves")
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "emulator_test.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    check("the field is looked up by its name again before every touch",
+          'self.type_text("email"' in text and 'self.type_text("password"' in text)
+    check("no node found earlier is typed into",
+          "self.type_text(email" not in text and "self.type_text(password" not in text)
+    check("what was typed is read back", "nothing was typed into" in text)
+    check("the field is emptied before it is filled", '"67"' in text)
+    check("the keyboard is closed with the escape key and not with the back key",
+          "KEYCODE_ESCAPE" in text)
+    check("a screen of the emulator is checked before it is kept",
+          "looks_like_a_screen" in text)
+
+
 def test_api_assumptions() -> None:
     """The mistakes this harness has already made, kept from coming back.
 
@@ -203,6 +227,7 @@ def main() -> int:
     test_find()
     test_push_command()
     test_adb_resolution()
+    test_typing()
     test_api_assumptions()
     print()
     if failures:

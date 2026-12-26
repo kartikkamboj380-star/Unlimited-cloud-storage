@@ -2,7 +2,7 @@ package app.skyvault.android.tools;
 
 import app.skyvault.android.model.FileItem;
 import app.skyvault.android.model.FolderItem;
-import ShareItem;
+import app.skyvault.android.model.ShareItem;
 import app.skyvault.android.model.UserInfo;
 import app.skyvault.android.net.ApiClient;
 import app.skyvault.android.net.CancelToken;
