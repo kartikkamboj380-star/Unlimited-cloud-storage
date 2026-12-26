@@ -14,8 +14,10 @@
  * removed again.
  */
 import { Api, Logger, TelegramClient, WebSocketTransport } from "teleproto";
+import { LogLevel } from "teleproto/extensions/Logger";
 import { StringSession } from "teleproto/sessions";
 import { randomBytes } from "node:crypto";
+import bigInteger from "big-integer";
 import { uploadDirect } from "../frontend/src/lib/telegram/directUpload";
 
 const apiId = Number(process.env.TELEGRAM_API_ID ?? 0);
@@ -47,7 +49,7 @@ async function main(): Promise<void> {
       transport: new WebSocketTransport(),
       connectionRetries: 2,
       requestRetries: 2,
-      baseLogger: new Logger("info"),
+      baseLogger: new Logger(LogLevel.INFO),
     }
   );
   console.log("connecting to Telegram over the WebSocket transport ...");
@@ -55,15 +57,13 @@ async function main(): Promise<void> {
   console.log("expected websocket endpoint: wss://venus.web.telegram.org:443/apiws");
   await client.connect();
   clearTimeout(timer);
-  console.log(`connected as ${client.api?._id ?? "unknown"}`);
 
   // A private channel that only exists for this test.
   const title = `skyvault-direct-test-${Date.now()}`;
-  const created = await client.invoke(
+  const created = (await client.invoke(
     new Api.channels.CreateChannel({ title, megagroup: false, about: "direct upload test" })
-  );
-  const chats = created.chats ?? [];
-  const channel = chats[0] as Api.Channel;
+  )) as { chats?: Api.Channel[] };
+  const channel = created.chats?.[0];
   if (!channel || !("id" in channel)) fail("could not create the test channel");
   console.log(`created test channel ${channel.id}`);
 
@@ -91,16 +91,17 @@ async function main(): Promise<void> {
   );
 
   // Read the document back from Telegram and compare the bytes.
-  const messages = await client.invoke(
+  const messages = (await client.invoke(
     new Api.channels.GetMessages({
       channel: new Api.InputPeerChannel({
-        channelId: BigInt(String(channel.id)),
-        accessHash: BigInt(String(channel.accessHash)),
+        channelId: bigInteger(String(channel.id)),
+        accessHash: bigInteger(String(channel.accessHash)),
       }),
-      id: [result.messageId],
+      // the library accepts the plain message id here
+      id: [result.messageId] as unknown as Api.TypeInputMessage[],
     })
-  );
-  const message = messages?.messages?.[0] as Api.Message;
+  )) as { messages?: Api.Message[] };
+  const message = messages?.messages?.[0];
   const document = message?.document as Api.Document | undefined;
   if (!document) fail("the uploaded document was not found in the channel");
   if (Number(document.size) !== payload.length) {
@@ -117,8 +118,8 @@ async function main(): Promise<void> {
   await client.invoke(
     new Api.channels.DeleteMessages({
       channel: new Api.InputChannel({
-        channelId: BigInt(String(channel.id)),
-        accessHash: BigInt(String(channel.accessHash)),
+        channelId: bigInteger(String(channel.id)),
+        accessHash: bigInteger(String(channel.accessHash)),
       }),
       id: [result.messageId],
     })
@@ -126,8 +127,8 @@ async function main(): Promise<void> {
   await client.invoke(
     new Api.channels.DeleteChannel({
       channel: new Api.InputChannel({
-        channelId: BigInt(String(channel.id)),
-        accessHash: BigInt(String(channel.accessHash)),
+        channelId: bigInteger(String(channel.id)),
+        accessHash: bigInteger(String(channel.accessHash)),
       }),
     })
   );

@@ -16,7 +16,10 @@ import {
 import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
 import { directEnabled } from "../lib/telegram/session";
-import { downloadDirectFile } from "../lib/telegram/directDownload";
+import {
+  downloadDirectFile,
+  getStoredProgress,
+} from "../lib/telegram/directDownload";
 import type { FileItem, FileList as FileListType, Folder } from "../lib/types";
 import { useStore } from "../store";
 import FileList, { type FileActions } from "../components/FileList";
@@ -209,21 +212,29 @@ export default function Drive({ mode = "files" }: { mode?: Mode }) {
       // 1) direct: the device pulls the bytes straight out of Telegram, the
       //    server transfers nothing at all
       if (directEnabled()) {
+        // an interrupted download can be continued - the bytes that already
+        // arrived are on the device
+        const stored = getStoredProgress(f.id);
         try {
           const result = await downloadDirectFile(f.id, {
             onProgress: (loaded, total) => setProgress(f.id, loaded, total),
           });
           if (result) {
+            const resumed = result.resumed
+              ? ` (continued from ${formatBytes(result.resumedBytes)})`
+              : "";
             toast(
               "success",
-              `Downloaded straight from Telegram - the server transferred 0 bytes${
+              `Downloaded straight from Telegram - the server transferred 0 bytes${resumed}${
                 result.verified ? " (checksum verified)" : ""
               }`
             );
             return;
           }
         } catch (e) {
-          toast("info", `Direct download failed (${e instanceof Error ? e.message : "unknown"}) - using the server`);
+          const message = e instanceof Error ? e.message : "unknown";
+          const keep = stored ? " - the received bytes are kept, the download can be continued" : "";
+          toast("info", `Direct download failed (${message})${keep} - using the server`);
         } finally {
           setProgress(f.id, null, null);
         }

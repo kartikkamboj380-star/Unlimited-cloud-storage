@@ -16,7 +16,16 @@ pytestmark = pytest.mark.asyncio
 CHAT_ID = 424242
 
 
-async def _store_file(app, owner_id: str, *, chat_id: int = CHAT_ID, parts: int = 2):
+async def _store_file(
+    app,
+    owner_id: str,
+    *,
+    chat_id: int = CHAT_ID,
+    parts: int = 2,
+    status: str = "ready",
+    part_size: int = 1024,
+    file_size: int | None = None,
+):
     """Create a ready file with stored parts (direct DB access)."""
     from app.models import File, FilePart, User
 
@@ -27,8 +36,8 @@ async def _store_file(app, owner_id: str, *, chat_id: int = CHAT_ID, parts: int 
             owner_id=owner_id,
             name="direct.bin",
             mime="application/octet-stream",
-            size=1024 * parts,
-            status="ready",
+            size=file_size if file_size is not None else part_size * parts,
+            status=status,
             sha256="a" * 64,
             parts=parts,
         )
@@ -40,7 +49,7 @@ async def _store_file(app, owner_id: str, *, chat_id: int = CHAT_ID, parts: int 
                     file_id=file_row.id,
                     idx=index,
                     ref=1000 + index,
-                    size=1024,
+                    size=part_size,
                     chat_id=chat_id,
                 )
             )
@@ -101,3 +110,69 @@ async def test_direct_download_plan_hides_files_of_other_users(app_factory):
         await register(c, email="other@example.com")
         resp = await c.get(f"/api/uploads/direct/download/{file_id}")
         assert resp.status_code == 404, resp.text
+
+
+async def test_direct_download_plan_refuses_a_file_that_is_not_ready(auth_env):
+    """A file that is still being uploaded cannot be pulled out of Telegram."""
+    c, app = auth_env
+    user = (await c.get("/api/auth/me")).json()
+    file_id = await _store_file(app, user["id"], status="uploading")
+
+    resp = await c.get(f"/api/uploads/direct/download/{file_id}")
+    assert resp.status_code == 409, resp.text
+    assert "not ready" in resp.json()["detail"]
+
+
+async def test_direct_download_plan_refuses_a_trashed_file(auth_env):
+    """A file in the trash is not handed out either."""
+    c, app = auth_env
+    user = (await c.get("/api/auth/me")).json()
+    file_id = await _store_file(app, user["id"], status="trashed")
+
+    resp = await c.get(f"/api/uploads/direct/download/{file_id}")
+    assert resp.status_code == 409, resp.text
+    assert "not ready" in resp.json()["detail"]
+
+
+async def test_direct_download_plan_refuses_an_inconsistent_catalogue(auth_env):
+    """The parts must add up to the announced size of the file.
+
+    A catalogue whose parts do not add up would make the device write a
+    file that is *not* the file that was uploaded - the plan has to be
+    refused instead of being served.
+    """
+    c, app = auth_env
+    user = (await c.get("/api/auth/me")).json()
+    # two parts of 1 KiB, but the file announces 4 KiB
+    file_id = await _store_file(app, user["id"], parts=2, part_size=1024, file_size=4096)
+
+    resp = await c.get(f"/api/uploads/direct/download/{file_id}")
+    assert resp.status_code == 409, resp.text
+    assert "inconsistent" in resp.json()["detail"]
+
+
+async def test_direct_download_plan_refuses_a_file_without_parts(auth_env):
+    """A file without documents in the channel cannot be downloaded."""
+    c, app = auth_env
+    user = (await c.get("/api/auth/me")).json()
+    file_id = await _store_file(app, user["id"], parts=0)
+
+    resp = await c.get(f"/api/uploads/direct/download/{file_id}")
+    assert resp.status_code == 409, resp.text
+    assert "no stored parts" in resp.json()["detail"]
+
+
+async def test_direct_download_plan_is_metadata_only(auth_env):
+    """The plan must stay small - it is the whole point of the direct path."""
+    c, app = auth_env
+    user = (await c.get("/api/auth/me")).json()
+    file_id = await _store_file(app, user["id"], parts=2)
+
+    resp = await c.get(f"/api/uploads/direct/download/{file_id}")
+    assert resp.status_code == 200, resp.text
+    # a plan for a 2 KiB file is a few hundred bytes, never the file itself
+    assert len(resp.content) < 1024, len(resp.content)
+    plan = resp.json()
+    assert plan["parts"][0]["message_id"] == 1000
+    assert plan["parts"][1]["message_id"] == 1001
+    assert plan["sha256"] == "a" * 64

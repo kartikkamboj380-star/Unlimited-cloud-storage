@@ -76,6 +76,12 @@ device  ◀──catalogue──  application server  (a few hundred bytes of JS
   still fast enough).
 * The download streams into a file on disk (File System Access API) when the
   browser supports it, otherwise into a bounded memory buffer.
+* **The download can be continued.** The bytes land in the origin private
+  file system of the browser (disk backed, survives a reload and a restart),
+  every document has a fixed offset in the file and a small progress record
+  in `localStorage` remembers which documents are already there. A plan that
+  changed in the meantime invalidates the record, so stale bytes are never
+  written into the file.
 * If anything fails (no session, expired session, missing document), the app
   falls back to the relay path automatically.
 
