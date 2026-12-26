@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Tests the finder of the emulator harness without an emulator.
+
+The harness looks for the elements of the app in the dump of the view
+hierarchy of Android, which is an XML tree with the bounds of every element
+in pixels. That logic is the part of the test that can be wrong without any
+fault of the app, so it is tested here on a hierarchy that is **modelled on
+the layouts of the app** - the same ids, the same shape of the lines:
+
+  * the button with the actions of a line is found for the right line, and
+    not for the neighbour of that line,
+  * a name that is not on the screen has no button,
+  * the bounds of an element that has no size are not used,
+  * `adb` is found where the SDK of the machine keeps it.
+
+Usage: python3 android/tools/test_harness.py
+"""
+from __future__ import annotations
+
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import emulator_test as harness  # noqa: E402
+
+failures = 0
+
+
+def check(what: str, ok: bool) -> None:
+    global failures
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        failures += 1
+
+
+def node(resource="", text="", bounds="", clazz="android.widget.TextView",
+         clickable="false", desc=""):
+    element = ET.Element("node", {
+        "resource-id": resource,
+        "text": text,
+        "bounds": bounds,
+        "class": clazz,
+        "clickable": clickable,
+        "content-desc": desc,
+    })
+    return element
+
+
+def line(name: str, top: int, height: int = 160) -> ET.Element:
+    """One line of the drive: the text of the file and the button of it.
+
+    The button is a **sibling** of the text, both of them inside the line -
+    exactly the shape of item_file.xml, where the name and the meta line are
+    in one box and the button with the three points stands beside it.
+    """
+    bottom = top + height
+    row = node(clazz="android.widget.LinearLayout", bounds=f"[0,{top}][1080,{bottom}]")
+    texts = node(clazz="android.widget.LinearLayout", bounds=f"[150,{top + 10}][900,{bottom - 10}]")
+    texts.append(node("app.skyvault.android:id/name", name, f"[150,{top + 14}][900,{top + 74}]"))
+    texts.append(node("app.skyvault.android:id/meta", "3.0 MB",
+                      f"[150,{top + 78}][900,{top + 130}]"))
+    row.append(texts)
+    row.append(node("app.skyvault.android:id/more", "", f"[940,{top + 44}][1040,{top + 116}]",
+                    clazz="android.widget.ImageView", clickable="true"))
+    return row
+
+
+def dump_of(root: ET.Element) -> list[harness.Node]:
+    nodes: list[harness.Node] = []
+    harness.walk(root, nodes)
+    return nodes
+
+
+def test_row_action() -> None:
+    print("== the button of a line")
+    screen = node(clazz="android.widget.FrameLayout", bounds="[0,0][1080,2340]")
+    list_view = node("app.skyvault.android:id/list", bounds="[0,300][1080,2100]",
+                     clazz="android.widget.ListView")
+    list_view.append(line("skyvault-test.bin", 300))
+    list_view.append(line("another-file.bin", 460))
+    list_view.append(line("skyvault-test.bin", 1200))  # a second file with the same name
+    screen.append(list_view)
+    nodes = dump_of(screen)
+
+    button = harness.row_action(nodes, "skyvault-test.bin", "more")
+    check("the button of the line is found", button is not None)
+    check("the button is the clickable one", button is not None and button.clickable)
+    check("the button belongs to the line that was looked for",
+          button is not None and button.bounds == "[940,344][1040,416]")
+
+    other = harness.row_action(nodes, "another-file.bin", "more")
+    check("a different line gives a different button",
+          other is not None and other.bounds == "[940,504][1040,576]")
+
+    check("a line that is not there has no button",
+          harness.row_action(nodes, "missing.bin", "more") is None)
+    check("an action that does not exist is not found",
+          harness.row_action(nodes, "skyvault-test.bin", "nope") is None)
+
+
+def test_find() -> None:
+    print("== the elements of a dialog")
+    dialog = node(clazz="android.widget.FrameLayout", bounds="[0,0][1080,2340]")
+    dialog.append(node("", "Sign out", "[60,900][1020,980]"))            # the title
+    dialog.append(node("", "Sign out", "[700,1200][980,1300]",           # the button
+                       clazz="android.widget.Button", clickable="true"))
+    dialog.append(node("", "Cancel", "[420,1200][690,1300]",
+                       clazz="android.widget.Button", clickable="true"))
+    nodes = dump_of(dialog)
+
+    plain = harness.find(nodes, text="Sign out")
+    wanted = harness.find(nodes, text="Sign out", clickable=True)
+    check("the first element with the words is the title", plain is not None and not plain.clickable)
+    check("the clickable element with the words is the button",
+          wanted is not None and wanted.clickable and wanted.clazz.endswith("Button"))
+    check("an element without a size is not used",
+          harness.rect(harness.Node(ET.Element("node", {"bounds": "[0,0][0,0]"}))) is None)
+    check("an element with a size is used",
+          harness.rect(harness.Node(ET.Element("node", {"bounds": "[10,20][30,40]"}))) == (10, 20, 30, 40))
+
+
+def test_push_command() -> None:
+    print("== the file reaches the device with the right command")
+    source = harness.Adb.__dict__.get("push")
+    check("the harness has a method that pushes a file", source is not None)
+    with open(os.path.join(HERE, "emulator_test.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    check("the harness does not use `adb shell push`",
+          'shell(f"push ' not in text and "shell(\"push " not in text)
+    check("the harness does not look for adb in the path only",
+          "resolve_adb" in text and "platform-tools" in text)
+
+
+def test_adb_resolution() -> None:
+    print("== adb is found")
+    saved = dict(os.environ)
+    try:
+        # nowhere: the harness has to say so instead of raising FileNotFoundError
+        os.environ.pop("ADB", None)
+        os.environ["PATH"] = "/nonexistent"
+        for name in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_SDK", "SDKROOT"):
+            os.environ.pop(name, None)
+        try:
+            harness.resolve_adb()
+            found_none = False
+        except RuntimeError as exc:
+            found_none = "adb was not found" in str(exc)
+        check("a machine without adb is reported with a sentence", found_none)
+
+        # in the SDK of the environment, where the runner keeps it
+        root = "/tmp/fake-sdk-" + str(os.getpid())
+        binary = os.path.join(root, "platform-tools", "adb")
+        os.makedirs(os.path.dirname(binary), exist_ok=True)
+        with open(binary, "w") as handle:
+            handle.write("#!/bin/sh\n")
+        os.chmod(binary, 0o755)
+        os.environ["ANDROID_HOME"] = root
+        check("adb of the SDK is found", harness.resolve_adb() == binary)
+
+        # pointed at by the environment
+        os.environ["ADB"] = binary
+        check("ADB of the environment is used", harness.resolve_adb() == binary)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def main() -> int:
+    test_row_action()
+    test_find()
+    test_push_command()
+    test_adb_resolution()
+    print()
+    if failures:
+        print(f"FAILED: {failures} check(s)")
+        return 1
+    print("ALL CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

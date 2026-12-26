@@ -150,6 +150,12 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
         super.onResume();
         load();
         askForNotificationPermission();
+        // a transfer that the death of the app interrupted is continued as
+        // soon as the user comes back - the screen is in the foreground, which
+        // is the moment the system allows a service for the network to start
+        if (store != null) {
+            TransferService.resumeInterrupted(this);
+        }
     }
 
     @Override
@@ -342,6 +348,13 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        // the right to read the file is asked for as one that **lasts**: an
+        // upload of a big file takes minutes, and the phone may kill the app
+        // in the middle of it. Without a persistable right the file cannot be
+        // read any more after the restart and the transfer can never be
+        // finished.
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
             startActivityForResult(intent, REQUEST_PICK);
         } catch (RuntimeException exc) {
@@ -369,6 +382,7 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
         }
         int queued = 0;
         for (Uri uri : uris) {
+            keepReading(uri);
             String name = Documents.name(getContentResolver(), uri, "file");
             String mime = Documents.mime(getContentResolver(), uri, "application/octet-stream");
             long size = Documents.size(getContentResolver(), uri);
@@ -381,6 +395,26 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
         Ui.toast(this, queued == 1
                 ? getString(R.string.upload_queued)
                 : queued + " " + getString(R.string.upload_queued).toLowerCase());
+    }
+
+    /**
+     * Keeps the right to read a file of the device after this screen is gone.
+     *
+     * The picker hands the right over for the moment only. A transfer that is
+     * interrupted - by the system, by the user, by a phone that is switched
+     * off - is continued later, and by then a right that is not persistable
+     * has long expired: reading the file answers with a security exception and
+     * the file never arrives. Asking the system to keep the right is what makes
+     * a resumed upload possible at all.
+     */
+    private void keepReading(Uri uri) {
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException ignored) {
+            // the provider of the file does not hand out a right that lasts -
+            // the upload still works while the app stays open
+        }
     }
 
     private void askForNotificationPermission() {

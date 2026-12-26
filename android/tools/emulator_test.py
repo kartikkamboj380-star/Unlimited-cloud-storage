@@ -21,11 +21,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -40,10 +43,56 @@ FILE_SIZE = 3 * 1024 * 1024 + 1234
 
 # --------------------------------------------------------------- the shell
 
+def resolve_adb() -> str:
+    """Finds `adb`, wherever the SDK of the machine keeps it.
+
+    A GitHub runner does **not** put `platform-tools` on the path of the
+    steps, so a plain `adb` is not enough: the tools are looked for in the
+    environment first and then in the folders where the SDK usually lives.
+    A missing tool says so with a message instead of a traceback.
+    """
+    from_env = os.environ.get("ADB")
+    if from_env and os.path.isfile(from_env) and os.access(from_env, os.X_OK):
+        return from_env
+
+    candidates: list[str] = []
+    for variable in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_SDK", "SDKROOT"):
+        root = os.environ.get(variable)
+        if root:
+            candidates += [os.path.join(root, "platform-tools", "adb"),
+                           os.path.join(root, "adb")]
+    candidates += [
+        "/usr/local/lib/android/sdk/platform-tools/adb",
+        "/opt/android-sdk/platform-tools/adb",
+        os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
+        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
+    ]
+
+    found = shutil.which("adb")
+    if found:
+        return found
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    # one more time, with the SDK folders on the path of this process
+    for candidate in candidates:
+        directory = os.path.dirname(os.path.dirname(candidate))
+        os.environ["PATH"] = (os.path.join(directory, "platform-tools")
+                              + os.pathsep + os.environ.get("PATH", ""))
+        found = shutil.which("adb")
+        if found:
+            return found
+
+    raise RuntimeError(
+        "adb was not found - install the platform-tools of the Android SDK "
+        "or point ADB at the binary (looked in $ADB, $PATH, $ANDROID_HOME/"
+        "platform-tools)")
+
+
 class Adb:
     def __init__(self, serial: str | None = None):
         self.serial = serial
-        self.adb = os.environ.get("ADB", "adb")
+        self.adb = resolve_adb()
 
     def run(self, *args: str, timeout: int = 120, check: bool = False) -> str:
         command = [self.adb]
@@ -78,11 +127,24 @@ class Adb:
         if "Success" not in out:
             raise RuntimeError("the installation failed:\n" + out)
 
+    def push(self, local: str, remote: str) -> str:
+        """Copies a file onto the device.
+
+        This is **not** `adb shell push` - `push` is a command of adb
+        itself, and running it in the shell of the device answers with
+        `push: not found` and leaves the file where it is.
+        """
+        out = self.run("push", local, remote, timeout=300)
+        if "error" in out.lower() or "failed" in out.lower():
+            raise RuntimeError(f"the file did not reach the device:\n{out}")
+        return out
+
 
 # ------------------------------------------------------------ the elements
 
 class Node:
-    def __init__(self, element: ET.Element):
+    def __init__(self, element: ET.Element, parent: Node | None = None):
+        self.parent = parent
         self.attrib = element.attrib
         self.text = element.attrib.get("text", "")
         self.rid = element.attrib.get("resource-id", "")
@@ -104,11 +166,23 @@ class Node:
         return f"<{self.clazz} text={self.text!r} id={self.rid!r} desc={self.desc!r}>"
 
 
-def walk(element: ET.Element, out: list[Node]) -> None:
-    node = Node(element)
+def walk(element: ET.Element, out: list[Node], parent: Node | None = None) -> None:
+    node = Node(element, parent)
     out.append(node)
     for child in element:
-        walk(child, out)
+        walk(child, out, node)
+
+
+def rect(node: Node) -> tuple[int, int, int, int] | None:
+    """The bounds of an element, or nothing when it has no size."""
+    numbers = [int(value) for value in re.findall(r"-?\d+", node.bounds)]
+    if len(numbers) < 4:
+        return None
+    left, top, right, bottom = numbers[:4]
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right, bottom
+
 
 
 def dump(adb: Adb) -> list[Node]:
@@ -133,11 +207,17 @@ def dump(adb: Adb) -> list[Node]:
 
 
 def find(nodes: list[Node], text: str | None = None, rid: str | None = None,
-         desc: str | None = None, contains: bool = False) -> Node | None:
+         desc: str | None = None, contains: bool = False,
+         clickable: bool | None = None,
+         clazz: str | None = None) -> Node | None:
     for node in nodes:
         if rid is not None and not node.rid.endswith(":id/" + rid):
             continue
         if desc is not None and node.desc != desc:
+            continue
+        if clazz is not None and node.clazz != clazz:
+            continue
+        if clickable is not None and node.clickable != clickable:
             continue
         if text is not None:
             if contains:
@@ -146,6 +226,39 @@ def find(nodes: list[Node], text: str | None = None, rid: str | None = None,
             elif node.text != text:
                 continue
         return node
+    return None
+
+
+def row_action(nodes: list[Node], text: str, action: str) -> Node | None:
+    """Finds the button `action` of the line that shows `text`.
+
+    A line of the drive has the name of the file in one node and the button
+    with the actions in a sibling of it, both of them inside the bounds of
+    the line. Tapping the name of the file **opens** it, so a test that
+    wants the menu has to tap the button - and it has to be the button of
+    **this** line, which is why the smallest ancestor that holds both of
+    them is looked for.
+    """
+    named = [node for node in nodes if node.text == text]
+    buttons = [node for node in nodes
+               if node.rid.endswith(":id/" + action) and rect(node)]
+    if not named or not buttons:
+        return None
+    for start in named:
+        ancestor = start.parent
+        while ancestor is not None:
+            box = rect(ancestor)
+            if box is not None:
+                for button in buttons:
+                    area = rect(button)
+                    if area is None:
+                        continue
+                    center_x = (area[0] + area[2]) // 2
+                    center_y = (area[1] + area[3]) // 2
+                    if (box[0] <= center_x <= box[2]
+                            and box[1] <= center_y <= box[3]):
+                        return button
+            ancestor = ancestor.parent
     return None
 
 
@@ -199,6 +312,93 @@ class Test:
         self.tap(node)
         self.adb.shell(f"input text '{text}'")
         time.sleep(0.6)
+
+    def seed_device_file(self, local: str, remote: str) -> None:
+        """Puts the file of the test on the device and makes it visible.
+
+        The picker of the storage access framework looks at two places: the
+        *recent* view, which is the media store, and the *Downloads* root,
+        which is the folder itself. A file that only arrived through adb is
+        not in the media store until the scanner has looked at it, so the
+        scan is asked for and the size that the device reports is compared
+        with the size of the file.
+        """
+        self.adb.shell(f"rm -f {remote}")
+        self.adb.push(local, remote)
+        expected = os.path.getsize(local)
+        listed = self.adb.shell(f"ls -l {remote}")
+        numbers = re.findall(r"\s(\d+)\s+\d{4}-\d{2}-\d{2}", listed)
+        if not numbers or int(numbers[-1]) != expected:
+            raise RuntimeError(f"the file did not reach the device: {listed.strip()}")
+        self.adb.shell(
+            "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE "
+            f"-d file://{remote}")
+        known = False
+        deadline = time.time() + 25
+        while time.time() < deadline and not known:
+            answer = self.adb.shell(
+                "content query --uri content://media/external/downloads "
+                f"--projection _display_name --where \"_display_name='{os.path.basename(remote)}'\"")
+            if os.path.basename(remote) in answer:
+                known = True
+            time.sleep(1)
+        print(f"  the file is on the device ({expected} bytes, "
+              f"indexed in the media store: {'yes' if known else 'no'})")
+
+    def open_file_menu(self, name: str) -> None:
+        """Opens the menu of a line of the drive.
+
+        The line itself **opens** the file, so a test that taps the name and
+        then looks for the menu finds a preview instead. The menu lives
+        behind the button of the line that carries the name.
+        """
+        for attempt in range(2):
+            button = row_action(dump(self.adb), name, "more")
+            if button is not None:
+                self.tap(button)
+                return
+            if attempt == 0:
+                # the line can be below the fold - the list is scrolled a little
+                self.adb.shell("input swipe 540 1600 540 700 300")
+                time.sleep(1.5)
+        raise RuntimeError(f"the line of {name} has no button with the actions")
+
+    def device_sha256(self, path: str) -> str | None:
+        """The hash of a file of the device, when the device can compute it."""
+        answer = self.adb.shell(f"sha256sum '{path}' 2>/dev/null")
+        match = re.search(r"\b([0-9a-f]{64})\b", answer)
+        return match.group(1) if match else None
+
+    def wait_for_download(self, name: str, size: int, digest: str,
+                          timeout: float = 300) -> tuple[str | None, int]:
+        """Waits for the file to come back to the phone and compares the bytes.
+
+        The media store of Android keeps a file that already has the name, so
+        a download can land as `name (1).ext`: the base of the name is looked
+        for and the bytes are what decides, not the name.
+        """
+        base = os.path.splitext(name)[0]
+        deadline = time.time() + timeout
+        last = -1
+        while time.time() < deadline:
+            listing = self.adb.shell("ls /sdcard/Download/ 2>/dev/null")
+            for line in listing.splitlines():
+                candidate = line.strip()
+                if not candidate.startswith(base):
+                    continue
+                full = f"/sdcard/Download/{candidate}"
+                info = self.adb.shell(f"ls -l '{full}'")
+                numbers = re.findall(r"\s(\d+)\s+\d{4}-\d{2}-\d{2}", info)
+                if not numbers:
+                    continue
+                last = int(numbers[-1])
+                if last != size:
+                    continue
+                on_device = self.device_sha256(full)
+                if on_device is None or on_device == digest:
+                    return candidate, last
+            time.sleep(2)
+        return None, last
 
     # ------------------------------------------------------------- the steps
 
@@ -254,11 +454,13 @@ class Test:
 
         print("== uploading a file")
         payload = os.urandom(FILE_SIZE)
-        local = os.path.join(self.out, FILE_NAME)
+        local = os.path.join(tempfile.gettempdir(), FILE_NAME)
         with open(local, "wb") as handle:
             handle.write(payload)
-        self.adb.shell(f"push {local} /sdcard/Download/{FILE_NAME}")
-        time.sleep(1)
+        self.seed_device_file(local, f"/sdcard/Download/{FILE_NAME}")
+        digest = hashlib.sha256(payload).hexdigest()
+        print(f"  the file of the test has {len(payload)} bytes "
+              f"(sha256 {digest[:12]}…)")
 
         fab = find(dump(self.adb), rid="fab")
         if fab is None:
@@ -267,66 +469,89 @@ class Test:
         time.sleep(2)
         self.screenshot("picker")
 
+        # the picker opens with the recent files, which are the media store;
+        # the folder of the downloads is behind the button with the roots and
+        # is a real directory, so it does not wait for the scanner
         entry = wait_for(self.adb, timeout=25, text=FILE_NAME)
         if entry is None:
-            # the picker opens with the recent files - the folder of the
-            # downloads is behind the button with the roots
-            drawer = find_by_desc(self.adb, ["root", "drawer", "navigation"])
+            drawer = find_by_desc(self.adb, ["open the navigation drawer", "root",
+                                             "drawer", "navigation", "show roots"])
             if drawer is not None:
                 self.tap(drawer)
-                time.sleep(1.5)
-            downloads = wait_for(self.adb, timeout=20, text="Downloads")
-            if downloads is not None:
-                self.tap(downloads)
                 time.sleep(2)
-            entry = wait_for(self.adb, timeout=25, text=FILE_NAME)
+            for label in ("Download", "Downloads"):
+                downloads = wait_for(self.adb, timeout=10, text=label)
+                if downloads is not None:
+                    self.tap(downloads)
+                    time.sleep(2)
+                    break
+            entry = wait_for(self.adb, timeout=30, text=FILE_NAME)
         if entry is None:
+            self.screenshot("picker-missing")
             raise RuntimeError("the file of the test did not appear in the picker")
         self.tap(entry)
         time.sleep(2)
 
-        uploaded = wait_for(self.adb, timeout=180, text=FILE_NAME)
+        # the drive has to come back before the file is looked for, otherwise
+        # a line of the picker would be taken for the line of the drive
+        wait_for(self.adb, timeout=60, rid="fab")
+        uploaded = wait_for(self.adb, timeout=240, text=FILE_NAME)
         if uploaded is None:
-            raise RuntimeError("the upload did not finish")
+            self.screenshot("upload-stuck")
+            transfers = find(dump(self.adb), rid="transferText")
+            raise RuntimeError("the upload did not finish"
+                               + (f": {transfers.text}" if transfers else ""))
         self.screenshot("uploaded")
 
         files = self.api("/api/files?limit=50", token=token).get("items", [])
         names = [item["name"] for item in files]
         if FILE_NAME not in names:
             raise RuntimeError(f"the file is not on the server: {names}")
-        stored = [item for item in files if item["name"] == FILE_NAME][0]
+        stored = next(item for item in files if item["name"] == FILE_NAME)
         print(f"  the server has {stored['name']} ({stored['size']} bytes)")
         if int(stored["size"]) != FILE_SIZE:
             raise RuntimeError("the size on the server is wrong")
 
         print("== downloading the file")
-        row = wait_for(self.adb, timeout=30, text=FILE_NAME)
-        if row is None:
+        # the file of the test is taken off the phone again: it is the very
+        # path where the download has to appear, so a file that is still
+        # there from the upload would make the check pass without meaning
+        # anything. What is verified below is a real round trip - the bytes
+        # leave the phone, they come back, and they are compared.
+        self.adb.shell(f"rm -f /sdcard/Download/{FILE_NAME}")
+        self.adb.shell("content delete --uri content://media/external/downloads "
+                       f"--where \"_display_name='{FILE_NAME}'\"")
+        gone = False
+        deadline = time.time() + 30
+        while time.time() < deadline and not gone:
+            gone = FILE_NAME not in self.adb.shell("ls /sdcard/Download/")
+            if not gone:
+                self.adb.shell(f"rm -f /sdcard/Download/{FILE_NAME}")
+            time.sleep(1)
+        print(f"  the file is off the phone again: {'yes' if gone else 'no'}")
+        if not gone:
+            raise RuntimeError("the file of the test could not be removed from the phone")
+
+        if wait_for(self.adb, timeout=30, text=FILE_NAME) is None:
             raise RuntimeError("the file is not on the screen")
-        self.tap(row)
+        self.open_file_menu(FILE_NAME)
         download = wait_for(self.adb, timeout=30, text="Download")
         if download is None:
             raise RuntimeError("the menu of the file did not appear")
         self.tap(download)
 
-        deadline = time.time() + 180
-        size = -1
-        while time.time() < deadline:
-            listing = self.adb.shell(f"ls -l /sdcard/Download/{FILE_NAME}")
-            numbers = re.findall(r"\s(\d+)\s+\d{4}-\d{2}-\d{2}", listing)
-            if numbers:
-                size = int(numbers[-1])
-                if size == FILE_SIZE:
-                    break
-            time.sleep(2)
-        if size != FILE_SIZE:
+        name, size = self.wait_for_download(FILE_NAME, FILE_SIZE, digest)
+        if name is None:
+            self.screenshot("download-stuck")
             raise RuntimeError(f"the download did not finish: {size} of {FILE_SIZE} bytes")
-        print(f"  the phone has the file ({size} bytes)")
+        print(f"  the phone has the file again: {name} ({size} bytes, "
+              f"the bytes of the file are the same)")
         self.screenshot("downloaded")
 
         print("== creating a public link")
-        row = wait_for(self.adb, timeout=30, text=FILE_NAME)
-        self.tap(row)
+        if wait_for(self.adb, timeout=30, text=FILE_NAME) is None:
+            raise RuntimeError("the file is not on the screen")
+        self.open_file_menu(FILE_NAME)
         share = wait_for(self.adb, timeout=30, text="Share link")
         if share is None:
             raise RuntimeError("the menu of the file did not appear")
@@ -339,17 +564,124 @@ class Test:
         time.sleep(2)
         self.screenshot("share")
 
-        shares = self.api("/api/shares", token=token)
+        shares = []
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            shares = self.api("/api/shares", token=token)
+            if shares:
+                break
+            time.sleep(2)
         if not shares:
+            self.screenshot("share-missing")
             raise RuntimeError("the link was not created")
         print(f"  the account has {len(shares)} public link(s)")
 
+        # the link has to work for somebody who has no account and no token:
+        # the public route is asked without the header of the authorisation
+        # and the bytes that come back are counted
+        created = shares[-1]
+        public = self.api(f"/api/public/shares/{created['token']}", token=None)
+        if public.get("name") != FILE_NAME:
+            raise RuntimeError(f"the public link is not for the file: {public}")
+        request = urllib.request.Request(
+            f"{self.server}/api/public/shares/{created['token']}/download")
+        with urllib.request.urlopen(request, timeout=120) as response:
+            served = response.read()
+        if len(served) != FILE_SIZE:
+            raise RuntimeError(f"the public link served {len(served)} bytes "
+                               f"instead of {FILE_SIZE}")
+        if hashlib.sha256(served).hexdigest() != digest:
+            raise RuntimeError("the public link served different bytes")
+        print(f"  the public link gives the file to an anonymous visitor "
+              f"({len(served)} bytes, the same bytes)")
+
+        print("== search finds the file and hides the others")
+        previous = ""
+        for query, should_be_there in (("skyvault", True), ("qqzzxx-nothing", False)):
+            search_button = wait_for(self.adb, timeout=20, rid="search")
+            if search_button is None:
+                raise RuntimeError("the button of the search did not appear")
+            self.tap(search_button)
+            field = wait_for(self.adb, timeout=20, clazz="android.widget.EditText")
+            if field is None:
+                raise RuntimeError("the field of the search did not appear")
+            self.tap(field)
+            self.adb.shell("input keyevent KEYCODE_MOVE_END")
+            # the field comes back with the previous word in it, so it is
+            # emptied with as many keys as it has characters
+            if previous:
+                self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 2)))
+            self.adb.shell(f"input text '{query}'")
+            time.sleep(0.5)
+            ok = wait_for(self.adb, timeout=20, text="OK", clickable=True)
+            if ok is None:
+                raise RuntimeError("the dialog of the search has no button")
+            self.tap(ok)
+            time.sleep(2)
+            present = wait_for(self.adb, timeout=15, text=FILE_NAME) is not None
+            if present != should_be_there:
+                self.screenshot(f"search-{query}")
+                raise RuntimeError(
+                    f"the search for {query!r} gave the wrong answer "
+                    f"(the file is there: {present})")
+            print(f"  the search for {query!r} behaves as it should")
+            previous = query
+        self.screenshot("search")
+
+        # the drive is shown without the filter again
+        search_button = wait_for(self.adb, timeout=20, rid="search")
+        self.tap(search_button)
+        field = wait_for(self.adb, timeout=20, clazz="android.widget.EditText")
+        self.tap(field)
+        self.adb.shell("input keyevent KEYCODE_MOVE_END")
+        self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 2)))
+        ok = wait_for(self.adb, timeout=20, text="OK", clickable=True)
+        self.tap(ok)
+        time.sleep(2)
+
+        print("== the transfers of the account")
+        overflow = wait_for(self.adb, timeout=20, rid="overflow")
+        if overflow is None:
+            raise RuntimeError("the menu of the drive did not appear")
+        self.tap(overflow)
+        transfers = wait_for(self.adb, timeout=20, text="Transfers")
+        if transfers is None:
+            raise RuntimeError("the menu has no entry for the transfers")
+        self.tap(transfers)
+        if wait_for(self.adb, timeout=30, text=FILE_NAME) is None:
+            print("  note: the transfer of the file is not in the list (it is over)")
+        self.screenshot("transfers")
+        self.adb.shell("input keyevent KEYCODE_BACK")
+        time.sleep(2)
+        wait_for(self.adb, timeout=30, rid="navSettings")
+
         print("== the settings of the account")
         settings = find(dump(self.adb), rid="navSettings")
-        if settings is not None:
-            self.tap(settings)
-            time.sleep(2)
-            self.screenshot("settings")
+        if settings is None:
+            raise RuntimeError("the entry of the settings did not appear")
+        self.tap(settings)
+        account = wait_for(self.adb, timeout=30, rid="accountEmail")
+        if account is None or EMAIL not in account.text:
+            raise RuntimeError(f"the settings do not show the account: {account}")
+        self.screenshot("settings")
+
+        print("== signing out")
+        # the button is looked for by its **clickable** node: the dialog that
+        # asks for the confirmation has the same words in its title, and the
+        # title is not a button
+        sign_out = wait_for(self.adb, timeout=30, rid="signOut")
+        if sign_out is None:
+            raise RuntimeError("the button of the sign out did not appear")
+        self.tap(sign_out)
+        confirm = wait_for(self.adb, timeout=20, text="Sign out", clickable=True)
+        if confirm is None:
+            raise RuntimeError("the confirmation of the sign out did not appear")
+        self.tap(confirm)
+        if wait_for(self.adb, timeout=60, rid="signIn") is None:
+            self.screenshot("signed-in-still")
+            raise RuntimeError("the app is still signed in after the sign out")
+        self.screenshot("signed-out")
+        print("  the app is back at the sign in")
 
         print("== the app did not crash")
         crashes = self.adb.shell("logcat -d -b crash | grep -c 'app.skyvault.android'")

@@ -175,6 +175,44 @@ public class TransferStore {
         write(items);
     }
 
+    /**
+     * Puts back the transfers that a death of the process left half way.
+     *
+     * An item is written as "running" while the service moves its bytes. If
+     * the system kills the app in the middle of a file - a swipe away, a
+     * phone that runs out of memory, a restart - nothing is running any
+     * more, but the store still says that something is. Those items go back
+     * into the queue: the bytes that already arrived stay where they are
+     * (the segments of an upload that the server has, the beginning of a
+     * download in the file of the device), so the next attempt continues
+     * instead of starting again.
+     *
+     * Only an item that really was in flight is touched: a transfer that the
+     * user paused on purpose stays paused.
+     */
+    public synchronized int recoverInterrupted() {
+        int recovered = 0;
+        for (Item item : items()) {
+            if ("running".equals(item.status)) {
+                item.status = "queued";
+                item.message = "";
+                save(item);
+                recovered++;
+            }
+        }
+        return recovered;
+    }
+
+    /** True when a transfer is waiting to be moved (not paused on purpose). */
+    public synchronized boolean hasWorkToResume() {
+        for (Item item : items()) {
+            if ("queued".equals(item.status) || "running".equals(item.status)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The transfers that still have work to do. */
     public synchronized List<Item> pending() {
         List<Item> pending = new ArrayList<>();

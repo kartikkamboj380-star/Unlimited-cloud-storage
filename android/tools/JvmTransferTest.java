@@ -1,6 +1,9 @@
 package app.skyvault.android.tools;
 
 import app.skyvault.android.model.FileItem;
+import app.skyvault.android.model.FolderItem;
+import ShareItem;
+import app.skyvault.android.model.UserInfo;
 import app.skyvault.android.net.ApiClient;
 import app.skyvault.android.net.CancelToken;
 import app.skyvault.android.net.SkyVaultApi;
@@ -178,6 +181,126 @@ public class JvmTransferTest {
         source.delete();
         target.delete();
         partial.delete();
+
+        // ------------------------------------------------- the drive itself
+        //
+        // The screens of the app only ask these methods, so what is proven
+        // here is the whole contract of the app with the server: the folders,
+        // the search, the renaming, the star, the links and the trash - with
+        // the names of the parameters that the server really expects.
+        String fileName = "";
+        for (FileItem item : api.files("", null, 100)) {
+            if (item.id.equals(uploaded.fileId)) {
+                fileName = item.name;
+            }
+        }
+        check("the file has a name on the server", fileName != null && !fileName.isEmpty());
+
+        UserInfo account = api.me();
+        check("the token belongs to the account", email.equals(account.email));
+        SkyVaultApi.Usage usage = api.usage();
+        check("the account reports the bytes it uses", usage.usedBytes >= payload.length);
+        check("the account reports the files it has", usage.fileCount >= 1);
+
+        String folder = api.createFolder("SkyVault Test", null).id;
+        check("a folder can be made", folder != null && !folder.isEmpty());
+        boolean folderSeen = false;
+        for (FolderItem item : api.folders(null)) {
+            if ("SkyVault Test".equals(item.name)) {
+                folderSeen = true;
+            }
+        }
+        check("the folder is in the list of the folders", folderSeen);
+
+        api.moveFile(uploaded.fileId, folder);
+        boolean movedIn = false;
+        for (FileItem item : api.files(folder, null, 100)) {
+            if (item.id.equals(uploaded.fileId)) {
+                movedIn = true;
+            }
+        }
+        check("the file is in the folder it was moved to", movedIn);
+        boolean outOfTheRoot = true;
+        for (FileItem item : api.files("root", null, 100)) {
+            if (item.id.equals(uploaded.fileId)) {
+                outOfTheRoot = false;
+            }
+        }
+        check("the file is no longer in the root of the drive", outOfTheRoot);
+
+        api.renameFile(uploaded.fileId, "renamed-by-the-app.bin");
+        boolean renamed = false;
+        for (FileItem item : api.files(folder, null, 100)) {
+            if (item.id.equals(uploaded.fileId) && "renamed-by-the-app.bin".equals(item.name)) {
+                renamed = true;
+            }
+        }
+        check("the file carries the new name", renamed);
+
+        api.starFile(uploaded.fileId, true);
+        boolean starred = false;
+        for (FileItem item : api.files(folder, null, 100)) {
+            if (item.id.equals(uploaded.fileId)) {
+                starred = item.starred;
+            }
+        }
+        check("the file is starred", starred);
+
+        boolean foundBySearch = false;
+        for (FileItem item : api.files("", "renamed-by-the-app", 100)) {
+            if (item.id.equals(uploaded.fileId)) {
+                foundBySearch = true;
+            }
+        }
+        check("the search finds the file", foundBySearch);
+        boolean nothingFound = true;
+        for (FileItem item : api.files("", "qqzzxx-nothing-at-all", 100)) {
+            nothingFound = false;
+        }
+        check("the search hides what is not there", nothingFound);
+
+        String ticket = api.downloadTicket(uploaded.fileId);
+        check("a ticket for the download is given", ticket != null && !ticket.isEmpty());
+        check("the path of the download is built", api.downloadPath(uploaded.fileId, ticket)
+                .contains("/api/files/" + SkyVaultApi.encode(uploaded.fileId) + "/download"));
+
+        ShareItem share =
+                api.createShare(uploaded.fileId, 7, null, 5);
+        check("a public link is made", share != null && share.token != null
+                && !share.token.isEmpty());
+        boolean shareSeen = false;
+        for (ShareItem item : api.shares()) {
+            if (item.id.equals(share.id)) {
+                shareSeen = true;
+            }
+        }
+        check("the link is in the list of the links", shareSeen);
+        api.revokeShare(share.id);
+        boolean shareGone = true;
+        for (ShareItem item : api.shares()) {
+            if (item.id.equals(share.id)) {
+                shareGone = false;
+            }
+        }
+        check("a revoked link is no longer in the list", shareGone);
+
+        api.trashFile(uploaded.fileId);
+        boolean inTheDrive = true;
+        for (FileItem item : api.files(folder, null, 100)) {
+            if (item.id.equals(uploaded.fileId)) {
+                inTheDrive = false;
+            }
+        }
+        check("a file of the trash is not in the drive", inTheDrive);
+        api.deleteFile(uploaded.fileId);
+        api.deleteFolder(folder);
+        boolean folderGone = true;
+        for (FolderItem item : api.folders(null)) {
+            if (folder.equals(item.id)) {
+                folderGone = false;
+            }
+        }
+        check("the folder is removed", folderGone);
 
         System.out.println();
         if (failures > 0) {

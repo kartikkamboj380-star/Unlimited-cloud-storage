@@ -47,6 +47,7 @@ public class TransferService extends Service {
     public static final String ACTION_PAUSE = "app.skyvault.android.PAUSE";
     public static final String ACTION_RESUME = "app.skyvault.android.RESUME";
     public static final String ACTION_CANCEL = "app.skyvault.android.CANCEL";
+    public static final String ACTION_RECOVER = "app.skyvault.android.RECOVER";
 
     public static final String EXTRA_ID = "id";
     public static final String EXTRA_URI = "uri";
@@ -58,6 +59,8 @@ public class TransferService extends Service {
 
     private TransferStore store;
     private Thread worker;
+    /** True when a transfer was waiting in the store when this service was born. */
+    private boolean leftBehind;
     /** The switch of the transfer that runs right now. */
     private volatile CancelToken token;
     /** The time of the last progress, for the speed in the notification. */
@@ -69,6 +72,20 @@ public class TransferService extends Service {
         super.onCreate();
         store = new TransferStore(this);
         createChannel();
+        // Nothing is in flight in a service that has just been created, so a
+        // transfer that the store still calls "running" was cut short - by a
+        // swipe away, by a phone that needed the memory, by a restart of the
+        // device. It goes back into the queue and continues at the byte it
+        // stopped at.
+        //
+        // This is done **here** and not in onStartCommand: while the service
+        // lives, an item that is called "running" really is running, and
+        // putting it back into the queue would move the same file to the
+        // server twice.
+        leftBehind = store.recoverInterrupted() > 0;
+        if (leftBehind) {
+            Log.i(TAG, "the transfers that were interrupted are continued");
+        }
     }
 
     @Override
@@ -78,10 +95,19 @@ public class TransferService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || intent.getAction() == null) {
+        String action = intent == null ? null : intent.getAction();
+        if (action == null) {
+            // the system brought the service back on its own: there is no
+            // order to carry out, only the queue that was left behind - the
+            // transfers that the death of the process interrupted have
+            // already been put back into it by onCreate
+            if (leftBehind) {
+                startForegroundSafely();
+                ensureWorker();
+                leftBehind = false;
+            }
             return START_STICKY;
         }
-        String action = intent.getAction();
         // the service is always in the foreground - the system may not kill
         // the app in the middle of a file
         startForeground(NOTIFICATION_ID, notification("SkyVault", "preparing", -1, -1));
@@ -103,10 +129,22 @@ public class TransferService extends Service {
             case ACTION_CANCEL:
                 cancel(intent.getStringExtra(EXTRA_ID));
                 break;
+            case ACTION_RECOVER:
+                ensureWorker();
+                break;
             default:
                 break;
         }
         return START_STICKY;
+    }
+
+    /** Brings the notification up, without ever crashing the app. */
+    private void startForegroundSafely() {
+        try {
+            startForeground(NOTIFICATION_ID, notification("SkyVault", "preparing", -1, -1));
+        } catch (RuntimeException exc) {
+            Log.w(TAG, "the notification of the transfers could not be shown", exc);
+        }
     }
 
     // -------------------------------------------------------------- the queue
@@ -455,6 +493,24 @@ public class TransferService extends Service {
         } else {
             context.startService(intent);
         }
+    }
+
+    /**
+     * Continues the transfers that an interruption left behind.
+     *
+     * The screen calls this when it opens, and only when the store really has
+     * something to do: a phone may not start a service that moves the bytes
+     * from nowhere, and an app that is in the foreground may. When there is
+     * nothing waiting the service stops itself again at once.
+     */
+    public static void resumeInterrupted(Context context) {
+        TransferStore store = new TransferStore(context);
+        if (!store.hasWorkToResume()) {
+            return;
+        }
+        Intent intent = new Intent(context, TransferService.class);
+        intent.setAction(ACTION_RECOVER);
+        start(context, intent);
     }
 
     /** Enqueues an upload of a file of the device. */

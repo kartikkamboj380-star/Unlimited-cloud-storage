@@ -81,11 +81,26 @@ change:
 
 1. builds the APK and the AAB with the tools of the Android SDK and checks
    the signature of the package
-2. starts a **real SkyVault backend** and runs the app on an **Android 12
-   emulator**: it signs up, uploads a file of the device, downloads a file
-   of the drive back into the phone and creates a public link - every step
-   is written into a screenshot
-3. publishes the package with the release
+2. runs the tests of the harness itself (`android/tools/test_harness.py`), on
+   a view hierarchy modelled on the layouts of the app - before an emulator is
+   ever started
+3. compiles the **real** engines of the app on the JVM and runs them against a
+   **real SkyVault backend**: an upload, an upload interrupted and continued, a
+   download, a download interrupted and continued, and the whole drive of the
+   account - the folders, the move, the rename, the star, the search, the
+   tickets, the links and the trash, with the bytes of the file compared
+4. starts a **real SkyVault backend** and runs the app on an **Android 12
+   emulator** (API 31): it signs up, uploads a file of the device, the file is
+   **removed from the phone**, downloaded again through the menu of the app and
+   compared byte for byte, the search is checked in both directions, the
+   transfers and the account screens are opened, the app is signed out and the
+   public link is served to an anonymous visitor - every step is written into a
+   screenshot
+5. publishes the package with the release
+
+That a file that was interrupted comes back complete is also checked on the
+device: a transfer that the death of the app interrupted is put back into the
+queue and continues at the byte it stopped at.
 
 The sources of the test are in `android/tools/emulator_test.py`.
 

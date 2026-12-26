@@ -49,6 +49,10 @@ adb install -r skyvault-1.1.0.apk
   downloads; the link can be revoked at any time
 * **Resumable transfers** - an upload continues with the segments that the server already has, a
   download continues with a range request; the phone can be switched off in the middle
+* **Recovery** - a transfer that the death of the app interrupted (a swipe away, a phone that
+  needed the memory, a restart of the device) is put back into the queue and continues at the
+  byte it stopped at, as soon as the app is opened again; the right to read the picked file is
+  taken as a *persistable* one, so a resumed upload can still read it after a restart
 * **Pause, continue, cancel** - every transfer can be stopped at the next block of data
 * **Notifications** - the transfer runs in a foreground service, so the progress is visible and
   the system does not kill the app in the middle of a file
@@ -100,10 +104,24 @@ The steps are:
 
 ### The test
 
-`android/tools/emulator_test.py` drives the app on an emulator: it installs the package, signs
-up, uploads a file of the device, downloads a file of the drive back into the phone, creates a
-public link and writes a screenshot of every step. The elements are found with the dump of the
-view hierarchy of Android, so the test does not depend on the pixels of the screen.
+`android/tools/emulator_test.py` drives the app on an emulator against a **real SkyVault
+backend**. What it walks through is what a person does, and every step is looked for in the
+dump of the view hierarchy of Android, so the test does not depend on the pixels of the screen:
+
+1. the package is installed and the app is started
+2. an account is made through the screen of the sign in
+3. a file of the phone is uploaded through the picker of the system
+4. the server is asked for the file, and its size is compared
+5. the file is **removed from the phone** and then downloaded again through the menu of the
+   app - the bytes that come back are compared with the SHA-256 of the bytes that left, so the
+   round trip is proven and not just the presence of a file
+6. the search is used twice: a word that matches finds the file, a word that does not match
+   hides it
+7. the screen of the transfers is opened, the screen of the account shows the address of the
+   account, and the app is signed out and returns to the sign in
+8. a public link is made through the menu of the file, and an **anonymous** visitor (no token,
+   no account) is served the file with it - the bytes are compared again
+9. the log of the crashes of Android is read: the app may not have crashed
 
 ```bash
 python3 android/tools/emulator_test.py \
@@ -112,8 +130,26 @@ python3 android/tools/emulator_test.py \
     --out android/build/screenshots
 ```
 
-The pipeline (`.github/workflows/android.yml`) does exactly that on an **Android 12** emulator
-against a **real SkyVault backend**.
+`adb` is looked for in `$ADB`, in the path and in the `platform-tools` of the SDK, because the
+image of a GitHub runner keeps it off the path of the steps.
+
+The harness has tests of its own - it is the part of the pipeline that can be wrong without any
+fault of the app, and an emulator job costs half an hour:
+
+```bash
+python3 android/tools/test_harness.py
+```
+
+It checks, on a view hierarchy modelled on the layouts of the app, that the button with the
+actions of a line is found for the right line, that the button of a dialog is told apart from a
+title that carries the same words, and that a machine without `adb` is reported with a sentence
+instead of a traceback.
+
+The engines of the transfers are tested the same way on the **real** code of the app, on the
+JVM, against a real backend (`android/tools/JvmTransferTest.java`): an upload, an upload that is
+interrupted and continued, a download, a download that is interrupted and continued, and the
+whole drive of the account - the folders, the search, the renaming, the star, the links and the
+trash.
 
 ---
 

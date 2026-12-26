@@ -6,6 +6,77 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.1.0] — 2026-12-26
+
+The **native Android app**. Until now SkyVault was a web app; from this
+version on there is a real application that talks to the same backend — no
+web view, no website in a shell.
+
+### Added — the app
+
+- Native app in plain Java on top of the framework of Android, **without a
+  single dependency** (no AndroidX, no Kotlin, no library): Android 7.0
+  (API 24) and newer, `targetSdk` 34, an APK of about 120 kB.
+- Sign in and sign up, the drive (folders, files, search, rename, star,
+  trash, delete), uploads through the storage access framework, downloads
+  into *Downloads* through the media store — **no permission on the storage
+  is asked for** on any system.
+- Public links from the app, with an expiry, a password and a limit of
+  downloads; revocable.
+- The transfers run in a **foreground service** with a notification, one at a
+  time, with an optional "unmetered network only" switch — the phone is not
+  fought over and the battery is not drained.
+- The token is encrypted with a key of the **keystore of Android** (AES/GCM)
+  and never written to the disk in clear text; the password is used for one
+  request and thrown away; no Telegram credential ever reaches the phone.
+
+### Added — the build and the pipeline
+
+- `android/build.sh` builds with the tools of the SDK directly (`aapt2`,
+  `javac`, `d8`, `apksigner`) — no Gradle, nothing to resolve — and
+  `--bundle` adds the Android App Bundle.
+- `.github/workflows/android.yml` builds and verifies the signature of the
+  package, runs the app on an **Android 12 emulator against a real backend**
+  and publishes the APK, the AAB and the screenshots with the release.
+
+### Fixed — the transfers survive an interruption
+
+- A transfer that the death of the process interrupted was left in the store
+  as *running* forever: nothing picked it up again and the queue was stuck.
+  A service that has just been created has nothing in flight, so such a
+  transfer is now put back into the queue and continues at the byte it
+  stopped at.
+- `takePersistableUriPermission` was never asked for, so the right to read a
+  picked file died with the screen: a resumed upload could not read its own
+  file any more after a restart. The right is now taken as a persistable one.
+
+### Fixed — the pipeline of the emulator
+
+- `adb` is not on the path of a GitHub runner step, so the harness died with
+  *No such file or directory: 'adb'* while the emulator was already booted.
+  The tools are published to every step of the job and the harness now looks
+  for `adb` in `$ADB`, in the path and in the `platform-tools` of the SDK.
+- The harness pushed the file of the test with `adb shell push`, which is not
+  a command of the device: the file never reached the phone.
+- The release job could not run twice: it is created when the release of the
+  tag does not exist yet, it refuses to publish without an APK, and the
+  screenshots travel as one archive.
+
+### Tested
+
+- The harness has its own tests (`android/tools/test_harness.py`, 16 checks)
+  on a view hierarchy modelled on the layouts of the app, and it runs before
+  the emulator is started.
+- The proof on the emulator now checks a **real round trip**: the file is
+  removed from the phone after the upload and the download has to bring the
+  same bytes back (SHA-256), the search is checked in both directions, and
+  the sign out has to return the app to the screen of the sign in.
+- The engines of the app are run on the JVM against a real backend, and the
+  drive itself (folders, move, rename, star, search, tickets, links, trash)
+  is now part of that proof.
+
+---
+
 ## [1.0.0] — 2026-12-26
 
 The first release. SkyVault turns a private Telegram channel into a
