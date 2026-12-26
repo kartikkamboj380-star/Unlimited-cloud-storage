@@ -74,6 +74,29 @@ async def stats(request: Request, admin: AdminDep, settings: SettingsDep):
     }
 
 
+@router.get("/traffic")
+async def traffic(request: Request, admin: AdminDep):
+    """How many bytes the server really moved (and per route).
+
+    This is the number that decides the running cost: a relayed download
+    shows up here with the full size of the file, a direct download only
+    with a few hundred bytes of catalogue.
+    """
+    meter = getattr(request.app.state, "traffic", None)
+    if meter is None:
+        return {"requests": 0, "sent_bytes": 0, "received_bytes": 0, "routes": {}}
+    return meter.snapshot()
+
+
+@router.post("/traffic/reset")
+async def traffic_reset(request: Request, admin: AdminDep):
+    """Start the measurement over (used by the benchmarks)."""
+    meter = getattr(request.app.state, "traffic", None)
+    if meter is not None:
+        meter.reset()
+    return {"ok": True}
+
+
 @router.post("/rebuild", response_model=RebuildOut)
 async def rebuild(request: Request, admin: AdminDep, files: FilesDep, storage: StorageDep, settings: SettingsDep):
     """Disaster recovery: scan the storage channel and rebuild missing DB rows from captions."""

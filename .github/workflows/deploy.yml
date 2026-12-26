@@ -192,6 +192,19 @@ jobs:
           fi
           echo "::error title=Multi chunk verification passed::$(grep -E 'checks passed|parts=' chunks.log | tr '\n' ' ' | head -c 900)"
 
+      - name: Bandwidth benchmark against the real storage backend
+        run: |
+          set +e
+          python3 scripts/benchmark_traffic.py --base-url http://localhost:8000 --size-mb 12 \
+            --email bench-deploy@example.com --password strongpass1 > bench.log 2>&1
+          RC=$?
+          cat bench.log
+          cat bench.log >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=Benchmark failed::$(tail -5 bench.log | tr '\n' '|' | head -c 900)"
+            exit 1
+          fi
+
       - name: Stop verification container
         if: always()
         run: docker rm -f skyvault-verify || true

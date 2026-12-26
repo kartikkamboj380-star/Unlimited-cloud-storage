@@ -20,6 +20,7 @@ from .services.file_service import FileService
 from .services.storage_base import StorageError
 from .services.storage_telegram import build_storage
 from .services.upload_service import UploadService
+from .traffic import TrafficMeter, TrafficMiddleware
 
 log = logging.getLogger("skyvault")
 
@@ -179,9 +180,13 @@ def create_app() -> FastAPI:
     app.state.file_service = FileService(app.state.storage, settings)
     app.state.upload_service = UploadService(app.state.storage, settings)
     app.state.limiter = RateLimiter()
+    app.state.traffic = TrafficMeter()
     from .routers.files import TicketStore
 
     app.state.tickets = TicketStore()
+    # the meter sits outside the router, so it sees the real body bytes of
+    # every request - including the streamed downloads
+    app.add_middleware(TrafficMiddleware, meter=app.state.traffic)
 
     if settings.cors_list:
         app.add_middleware(

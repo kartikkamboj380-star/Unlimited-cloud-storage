@@ -57,6 +57,19 @@ class CommitIn(BaseModel):
     sha256: str | None = None
 
 
+class MockUploadIn(BaseModel):
+    """A document that a device would post into the private channel."""
+
+    file_id: str = Field(min_length=8, max_length=64)
+    index: int = Field(ge=0)
+    message_id: int = Field(ge=1)
+    data: str = Field(default="", max_length=4_000_000)
+    encoding: str = Field(default="base64", pattern="^(base64|utf-8)$")
+    # a document of this size is generated when no data is sent - that keeps
+    # the request small even for very large files
+    size: int = Field(default=0, ge=0, le=1 << 40)
+
+
 def _file_out(f: File) -> dict:
     return {
         "id": f.id,
@@ -260,6 +273,63 @@ class DirectDownloadPart(BaseModel):
     index: int = Field(ge=0)
     message_id: int
     size: int = Field(ge=0)
+
+
+@router.post("/mock-upload")
+async def mock_upload(
+    payload: MockUploadIn,
+    request: Request,
+    user: UserDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+):
+    """Store a document in the private channel of the account.
+
+    This is the mock backend's stand-in for the device that posts a document
+    into the channel with MTProto. It only exists when the application runs
+    with the mock storage, so that the whole direct flow (and the bandwidth
+    benchmark) can be exercised without a Telegram account.
+    """
+    if not settings.telegram_mock:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    await require_storage_ready(storage)
+    storer = getattr(storage, "store_document", None)
+    if storer is None:
+        raise HTTPException(
+            status.HTTP_501_NOT_IMPLEMENTED,
+            "the storage backend cannot store documents directly",
+        )
+    async with Db(request) as db:
+        row = await db.get(User, user.id)
+        chat_id = row.telegram_chat_id if row else None
+        if not chat_id:
+            creator = getattr(storage, "create_user_channel", None)
+            if creator is None:
+                raise HTTPException(
+                    status.HTTP_501_NOT_IMPLEMENTED,
+                    "the storage backend does not support private channels",
+                )
+            chat_id, link = await creator(f"SkyVault-{row.email.split('@')[0][:24]}")
+            row.telegram_chat_id = chat_id
+            await db.commit()
+        file_row = await db.get(File, payload.file_id)
+        if file_row is None or file_row.owner_id != user.id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+        if not payload.data and payload.size:
+            data = b"\0" * payload.size
+        elif payload.encoding == "base64":
+            import base64
+
+            try:
+                data = base64.b64decode(payload.data, validate=True)
+            except Exception:  # noqa: BLE001
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST, "the payload is not valid base64"
+                ) from None
+        else:
+            data = payload.data.encode("utf-8")
+        stored = await storer(chat_id, payload.message_id, data, payload.file_id)
+        return {"chat_id": chat_id, **stored}
 
 
 @router.get("/download/{file_id}")
