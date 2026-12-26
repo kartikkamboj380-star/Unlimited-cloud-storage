@@ -16,7 +16,7 @@ web view, no website in a shell.
 
 - Native app in plain Java on top of the framework of Android, **without a
   single dependency** (no AndroidX, no Kotlin, no library): Android 7.0
-  (API 24) and newer, `targetSdk` 34, an APK of about 120 kB.
+  (API 24) and newer, `targetSdk` 34, an APK of 187 kB.
 - Sign in and sign up, the drive (folders, files, search, rename, star,
   trash, delete), uploads through the storage access framework, downloads
   into *Downloads* through the media store — **no permission on the storage
@@ -49,6 +49,30 @@ web view, no website in a shell.
 - `takePersistableUriPermission` was never asked for, so the right to read a
   picked file died with the screen: a resumed upload could not read its own
   file any more after a restart. The right is now taken as a persistable one.
+
+### Fixed — the upload that could not read its own file
+
+The app picked the file, the transfer began and the bar of it said
+*"error · 0%"* on a real device. The engine was not at fault — the same
+engine uploads the same file against a real backend in the job beside it.
+`AndroidSegmentSource` opened the picked file with
+`resolver.openFileDescriptor(uri, "r")` **inside a `try`-with-resources
+block** and returned a stream built on that descriptor: Java closes the
+descriptor as the block is left, which happens in the middle of the `return`, so
+every upload was handed a stream over a closed file. The descriptor is now kept
+alive by the stream itself (`DescriptorInputStream` closes both), an offset to
+resume from is *jumped to* with the channel instead of read over, and a failed
+transfer prints the reason on the screen instead of the word *error* alone.
+
+### Fixed — the test that could not see a signed-in app
+
+The sign in of the app works and the drive is on the screen, and the harness of
+the emulator still said the sign in had failed: it asked the screen for the
+list of files, and an Android list with no rows has nothing to say about itself.
+`DRIVE_MARKS` (the list, the words of the empty folder, the account in the bar)
+and `shows_the_drive()` are now the only way the harness knows it is looking at
+the drive, and the harness carries a check that builds an empty drive out of
+nodes and must recognise it.
 
 ### Fixed — every PATCH the app sends
 
@@ -109,7 +133,7 @@ kept, because the pictures are assets of the release.
 
 ### Tested
 
-- The harness has its own tests (`android/tools/test_harness.py`, 35 checks)
+- The harness has its own tests (`android/tools/test_harness.py`, 48 checks)
   on a view hierarchy modelled on the layouts of the app, and it runs before
   the emulator is started.
 - The proof on the emulator now checks a **real round trip**: the file is

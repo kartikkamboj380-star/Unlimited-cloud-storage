@@ -99,6 +99,16 @@ jobs:
             exit 1
           }
 
+      # the log of a job cannot always be read from outside the repository, but
+      # the annotations of it always can - so the size and the shape of what the
+      # build left behind are said where they can be found
+      - name: What the build left
+        run: |
+          echo "::notice::$(ls -l android/dist/ | tr -s ' ' | tr '\n' '|')"
+          for file in android/dist/*; do
+            echo "::notice::$file = $(stat -c %s "$file") bytes"
+          done
+
       - name: Check the signature of the package
         run: |
           set -o pipefail

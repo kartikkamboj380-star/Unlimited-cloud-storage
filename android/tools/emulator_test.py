@@ -481,7 +481,6 @@ class Test:
         if not lines:
             return "(nothing in the log of the app)"
         return "\n".join(lines)
-        return "\n".join(lines) if lines else "(nothing in the log of the app)"
 
     def fill_login(self) -> None:
         """Fills the screen of the sign in, with the keyboard out of the way.
@@ -762,7 +761,8 @@ class Test:
             self.screenshot("upload-stuck")
             transfers = find(dump(self.adb), rid="transferText")
             raise RuntimeError("the upload did not finish"
-                               + (f": {transfers.text}" if transfers else ""))
+                               + (f": {transfers.text}" if transfers else "")
+                               + "\n" + self.what_went_wrong())
         self.screenshot("uploaded")
 
         files = self.api("/api/files?limit=50", token=token).get("items", [])

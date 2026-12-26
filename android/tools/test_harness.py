@@ -259,6 +259,43 @@ def test_the_empty_drive_is_a_drive() -> None:
     check("the sign in is not the drive", not harness.shows_the_drive(login))
 
 
+def test_the_descriptor_outlives_its_block() -> None:
+    """A stream that reads through a descriptor needs the descriptor alive.
+
+    The upload of the app ended in "error · 0%" on a real emulator: the file
+    was opened, the size was read, the stream was handed over - and the block
+    that opened the descriptor closed it on the way out, in the very act of
+    returning. Nothing was wrong with the transfer engine (the same engine
+    uploads a file against a real backend in the job next to it, green); the
+    bytes simply could not be read from a closed file.
+    """
+    print("== the stream and the descriptor of it")
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, os.pardir, "app", "src", "main", "java", "app",
+                           "skyvault", "android", "transfer", "AndroidSegmentSource.java"),
+              encoding="utf-8") as handle:
+        source = handle.read()
+    check("the descriptor of the upload is not opened in a block that closes it",
+          "try (android.os.ParcelFileDescriptor" not in source)
+    check("a class of its own keeps the two together",
+          "class DescriptorInputStream" in source)
+    check("the descriptor is closed with the stream",
+          "closeQuietly(descriptor);" in source.split("class DescriptorInputStream")[1])
+    check("an offset is jumped to instead of read over",
+          "channel.position(offset)" in source and "jump(file, offset)" in source)
+    check("a file that cannot be jumped in is still walked to the offset",
+          source.count("skipFully(") >= 2)
+
+    with open(os.path.join(here, os.pardir, "app", "src", "main", "java", "app",
+                           "skyvault", "android", "ui", "DriveActivity.java"),
+              encoding="utf-8") as handle:
+        ui = handle.read()
+    banner = ui[ui.index("private void showTransfer"):] if "private void showTransfer" in ui \
+        else ui[ui.index("transferProgress.setProgress") - 600:]
+    check("the reason of a failed transfer is shown on the screen",
+          "current.message" in banner[:1200] and '"error".equals(current.status)' in banner[:1200])
+
+
 def test_api_assumptions() -> None:
     """The mistakes this harness has already made, kept from coming back.
 
@@ -309,6 +346,7 @@ def main() -> int:
     test_typing()
     test_two_addresses()
     test_the_empty_drive_is_a_drive()
+    test_the_descriptor_outlives_its_block()
     test_http_verbs()
     test_api_assumptions()
     print()

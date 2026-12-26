@@ -11,8 +11,8 @@ wrapper, no web view, no website in a shell.
 
 | file | size | what it is |
 |---|---|---|
-| `skyvault-1.1.0.apk` | ~120 kB | the app, signed - install it on the phone |
-| `skyvault-1.1.0.aab` | ~120 kB | the Android App Bundle, for the Play Store or for `bundletool` |
+| `skyvault-1.1.0.apk` | 187 kB | the app, signed - install it on the phone |
+| `skyvault-1.1.0.aab` | 199 kB | the Android App Bundle, for the Play Store or for `bundletool` |
 
 | | |
 |---|---|
@@ -75,6 +75,12 @@ adb install -r skyvault-1.1.0.apk
   ever; it is now continued at the byte it stopped at, and the right to read
   the picked file is taken as a *persistable* one, so a resumed upload can
   still read its own file after a restart of the phone.
+* **an upload that failed before it began.** The file was picked, the bar of
+  the transfer said *error · 0%* and nothing had left the phone: the stream of
+  the picked file was built on a descriptor that the block which opened it
+  closed on the way out. The descriptor now lives as long as the stream does, a
+  resumed upload **jumps** to the byte it stopped at instead of reading over the
+  first half of the file again, and a failed transfer says *why* on the screen.
 * the pipeline no longer loses `adb` between the steps of a job, the harness
   pushes the file of the test with the command that exists, and the download is
   proven by comparing the **bytes** that come back with the bytes that left.

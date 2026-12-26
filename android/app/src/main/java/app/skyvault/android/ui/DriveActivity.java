@@ -736,6 +736,13 @@ public class DriveActivity extends Activity implements DriveAdapter.OnAction, Tr
                 ? (int) Math.min(100, current.transferred * 100 / current.total) : 0;
         transferProgress.setProgress(percent);
         String state = "queued".equals(current.status) ? "waiting" : current.status;
-        transferText.setText(current.name + " · " + state + " · " + percent + "%");
+        String line = current.name + " · " + state + " · " + percent + "%";
+        if ("error".equals(current.status) && current.message != null
+                && !current.message.isEmpty() && !"error".equals(current.message)) {
+            // the reason belongs on the screen: a bar that only says "error"
+            // leaves the person using the app with nothing to act on
+            line = current.name + " · " + state + ": " + current.message;
+        }
+        transferText.setText(line);
     }
 }
