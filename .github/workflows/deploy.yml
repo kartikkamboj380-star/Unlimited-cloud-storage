@@ -14,6 +14,7 @@ name: Build, Deploy & Verify
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       giant_size_mb:
@@ -73,6 +74,8 @@ jobs:
           tags: |
             type=raw,value=latest
             type=sha,prefix=
+            # a release tag gets an immutable image of its own
+            type=ref,event=tag
       - name: Build & push
         uses: docker/build-push-action@v6
         with:
