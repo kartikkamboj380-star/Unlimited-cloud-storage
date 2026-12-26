@@ -61,11 +61,19 @@ jobs:
           fi
 
       - name: Look at the secrets of the repository
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SKYVAULT_KEYSTORE_BASE64: ${{ secrets.SKYVAULT_KEYSTORE_BASE64 }}
+          SKYVAULT_KEY_PASSWORD: ${{ secrets.SKYVAULT_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
         run: |
           for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE ANDROID_KEY_PASSWORD \
             SKYVAULT_KEYSTORE_BASE64 SKYVAULT_KEY_PASSWORD ANDROID_KEY_ALIAS \
-            TELEGRAM_SESSION TELEGRAM_API_ID; do
-            value="${{ secrets.$name }}"
+            TELEGRAM_SESSION; do
+            value="$(printenv "$name" || true)"
             echo "::error::$name=$( [ -n "$value" ] && echo present || echo missing )"
           done
 
