@@ -34,7 +34,7 @@ claimed — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 - 🔒 **Strong security** — argon2id passwords, JWT auth, single-use signed download tickets, rate limiting, login lockout, strict CSP + security headers, stored-XSS neutralization, sha256 integrity verification (client → server → Telegram → back).
 - 🔑 **Flexible sign-in** — email/password, **Google Sign-In** (OIDC, JWKS-verified) and **Telegram Login** (HMAC-verified widget) — each one optional and enabled by configuration.
 - 🎨 **Drive-class UX** — folders, drag & drop (incl. whole folders), live progress with speed, pause/resume, star, trash + restore, search, type filters, grid/list, dark mode, image/video/audio/PDF/text preview, PWA install.
-- 📱 **Native Android app** — a real app (not a web view), plain Java, **no dependency at all**, an APK of 187 kB, Android 7.0+ and tested on **Android 12**. Sign in, the drive, uploads through the system picker, downloads into *Downloads*, public links, transfers in a foreground service that survive an interruption — and the token encrypted in the **Android keystore**. [Download it from the releases](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/releases).
+- 📱 **Native Android app** — a real app (not a web view), plain Java, **no dependency at all**, an APK of 121 kB, Android 7.0+ and tested on **Android 12**. Sign in, the drive, uploads through the system picker, downloads into *Downloads*, public links, transfers in a foreground service that survive an interruption — and the token encrypted in the **Android keystore**. [Download it from the releases](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/releases).
 - 🤝 **Sharing** — public links with optional password, expiry and download limits; revocable anytime.
 - 🔁 **Dedupe** — instant "already exists" skip via a memory-bounded client-side sha256.
 - 🛟 **Disaster recovery** — every document carries a metadata caption; the admin panel can rebuild the whole database from the channel alone.
@@ -93,7 +93,7 @@ Without Telegram credentials the app starts in **mock storage mode** (`TELEGRAM_
 
 ### Install the Android app
 
-The signed package is an asset of [the release](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/releases) — `skyvault-1.1.0.apk` (187 kB, Android 7.0 and newer):
+The signed package is an asset of [the release](https://github.com/kartikkamboj380-star/Unlimited-cloud-storage/releases) — `skyvault-1.1.0.apk` (123,638 bytes, Android 7.0 and newer):
 
 ```bash
 adb install -r skyvault-1.1.0.apk        # or: open the APK on the phone and allow it

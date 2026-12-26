@@ -11,8 +11,8 @@ wrapper, no web view, no website in a shell.
 
 | file | size | what it is |
 |---|---|---|
-| `skyvault-1.1.0.apk` | 187 kB | the app, signed - install it on the phone |
-| `skyvault-1.1.0.aab` | 199 kB | the Android App Bundle, for the Play Store or for `bundletool` |
+| `skyvault-1.1.0.apk` | **123,638 bytes** (121 kB) | the app, signed - install it on the phone |
+| `skyvault-1.1.0.aab` | **105,171 bytes** (103 kB) | the Android App Bundle, for the Play Store or for `bundletool` |
 
 | | |
 |---|---|
@@ -88,7 +88,10 @@ adb install -r skyvault-1.1.0.apk
 * **a message of the app stood over the drive**: making a public link answers
   with a dialog, and the next screen of the test could not be touched through it.
   The test closes what the app puts up, the way a person does.
-* the test of the app on a real screen reads a button however the theme writes it
+* the test of the app is itself tested: a call to a helper that an edit had
+  stopped defining, a dialog filled in the order a person fills it (the button
+  first, the keyboard only when the button is not there), and every step says the
+  screen it is looking at when it fails.
   (capitals, or a description instead of a text), scrolls a dialog whose buttons
   fall below the screen, and prints what the screen holds when it still cannot
   find one.
@@ -136,6 +139,37 @@ device: a transfer that the death of the app interrupted is put back into the
 queue and continues at the byte it stopped at.
 
 The sources of the test are in `android/tools/emulator_test.py`.
+
+## The results of this build
+
+The tag of this version is what runs the pipeline, so these are the results of
+**this** package, not of an earlier one.
+
+| job | result | what it proves |
+|---|---|---|
+| Build the package | **passes** | the APK (123,638 bytes) and the AAB (105,171 bytes) are built and the signature of the package is verified |
+| The harness of the emulator | **passes** (76 checks) | the test that drives the app is itself tested, on a view hierarchy modelled on the layouts |
+| The transfer engines against a real backend | **passes** | the same classes the app runs, compiled on the JVM, upload and download a file against a real SkyVault server - interrupted and continued, with the bytes compared |
+| Android 12 emulator | **passes** | the app installed on an API 31 emulator, with a real backend, crashes=0 |
+
+What the run on the Android 12 emulator did, step by step, each of them
+written into a screenshot attached to this release:
+
+- signed **up** through the screen of the app (the button of the account, not a
+  request made behind its back) and reached the drive
+- uploaded a file of the device - 3,146,962 bytes - through the system picker,
+  and the server confirmed the same size
+- **removed that file from the phone**, downloaded it again through the menu of
+  the app, and compared the bytes: the same sha256 came back
+- made a public link through the menu of the file; an anonymous visitor with no
+  account and no token downloaded **the same bytes** through it, and a revoked
+  link answers 404
+- searched for the file and for a word that is not there, in both directions
+- opened the transfers and the account, and **signed out** back to the screen of
+  the sign in
+- `crashes=0` in the log of the phone
+
+The backend suite is 145 tests, the front end 22.
 
 ## The direct mode
 

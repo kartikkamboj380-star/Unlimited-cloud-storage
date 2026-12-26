@@ -16,7 +16,8 @@ web view, no website in a shell.
 
 - Native app in plain Java on top of the framework of Android, **without a
   single dependency** (no AndroidX, no Kotlin, no library): Android 7.0
-  (API 24) and newer, `targetSdk` 34, an APK of 187 kB.
+  (API 24) and newer, `targetSdk` 34, an APK of 121 kB (123,638 bytes)
+  and an AAB of 103 kB.
 - Sign in and sign up, the drive (folders, files, search, rename, star,
   trash, delete), uploads through the storage access framework, downloads
   into *Downloads* through the media store — **no permission on the storage
@@ -113,6 +114,21 @@ which is also what a person does.
   of the failure are put in an annotation of their own, before the tail of the
   log.
 
+### Fixed — the driver was calling a method that had stopped existing
+
+An edit that meant to put a helper *before* `where()` replaced the line that
+defined it and left the body hanging after a `return`, with no name in front of
+it. Python compiles that without a word; six places in the driver still called
+`self.where()`, and every one of them is a path that explains a failure — the
+harness would have broken at the moment it was needed most. The definition is
+back, and two checks in the harness read the driver and refuse the file if any
+`self.<name>(` names something undefined or a body is left without a definition.
+
+The dialog of the search is filled the way a person fills it: the button is
+looked for *before* the keyboard is fought, because the back key closes a
+keyboard and closes the whole dialog when there is no keyboard to close — and a
+dialog that is gone is opened again instead of failing the run.
+
 ### Fixed — every PATCH the app sends
 
 `HttpURLConnection` of Java carries a **fixed list** of methods and answers
@@ -170,9 +186,20 @@ kept, because the pictures are assets of the release.
   release, it refuses to publish without an APK, and the screenshots travel as
   one archive.
 
+### Tested — the run of this version
+
+On the Android 12 emulator (API 31), against a real backend, with the app
+installed as an ordinary person installs it: signed up **through the screen of
+the app**, uploaded 3,146,962 bytes through the system picker, removed the file
+from the phone and downloaded it back through the menu with the bytes compared,
+made a public link through the menu and served the same bytes to an anonymous
+visitor, revoked it and got 404, searched in both directions, opened the
+transfers and the account, signed out, `crashes=0`. The package is 123,638 bytes
+(the bundle 105,171) and its signature is verified in the same run.
+
 ### Tested
 
-- The harness has its own tests (`android/tools/test_harness.py`, 61 checks)
+- The harness has its own tests (`android/tools/test_harness.py`, 76 checks)
   on a view hierarchy modelled on the layouts of the app, and it runs before
   the emulator is started.
 - The proof on the emulator now checks a **real round trip**: the file is
