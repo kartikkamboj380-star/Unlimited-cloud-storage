@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from types import SimpleNamespace
 
 import pytest
 from telethon import functions, types
@@ -213,3 +214,72 @@ async def test_downloaded_bytes_match_the_stored_checksum(tmp_path, monkeypatch)
         block = await storage.read_block(handle, plan.fetch_off, plan.fetch_len)
         out.extend(block[plan.trim : plan.trim + plan.take])
     assert hashlib.sha256(bytes(out)).hexdigest() == hashlib.sha256(payload).hexdigest()
+
+
+# -------------------------------------------------------------------- open_part
+
+
+class FakeMessageClient:
+    """Client whose get_messages() behaves like Telethon's (a list for ids=[...])."""
+
+    def __init__(self, messages):
+        self.session = SimpleNamespace(dc_id=5)
+        self._messages = messages
+        self.calls: list[object] = []
+
+    async def get_messages(self, entity, ids=None):
+        self.calls.append(ids)
+        return list(self._messages)
+
+
+def _document(size: int = 1234, dc_id: int = 2):
+    return SimpleNamespace(
+        id=999, access_hash=111, file_reference=b"ref", dc_id=dc_id, size=size
+    )
+
+
+async def test_open_part_unwraps_the_message_list(tmp_path):
+    """Telethon returns a list when ids is a list - the message is inside it."""
+    storage = _storage(tmp_path)
+    message = SimpleNamespace(document=_document(), media="document")
+    storage._client = FakeMessageClient([message])  # type: ignore[assignment]
+    storage._entity = "channel"
+
+    handle = await storage.open_part(204)
+    assert handle.ref == 204
+    assert handle.size == 1234
+    assert handle.dc_id == 2
+    assert handle.loc.id == 999
+
+
+async def test_open_part_accepts_a_single_message(tmp_path):
+    storage = _storage(tmp_path)
+    message = SimpleNamespace(document=_document(), media="document")
+    storage._client = FakeMessageClient([])  # type: ignore[assignment]
+    storage._client.get_messages = lambda entity, ids=None: _single(message)  # type: ignore[assignment]
+    storage._entity = "channel"
+
+    handle = await storage.open_part(204)
+    assert handle.size == 1234
+
+
+async def test_open_part_reports_a_missing_message(tmp_path):
+    storage = _storage(tmp_path)
+    storage._client = FakeMessageClient([])  # type: ignore[assignment]
+    storage._entity = "channel"
+
+    with pytest.raises(StorageError):
+        await storage.open_part(204)
+
+
+async def test_open_part_reports_a_message_without_document(tmp_path):
+    storage = _storage(tmp_path)
+    storage._client = FakeMessageClient([SimpleNamespace(document=None, media=None)])  # type: ignore[assignment]
+    storage._entity = "channel"
+
+    with pytest.raises(StorageError):
+        await storage.open_part(204)
+
+
+async def _single(value):
+    return value

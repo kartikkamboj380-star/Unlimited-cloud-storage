@@ -417,10 +417,17 @@ class TelegramStorage(StorageBackend):
 
     async def open_part(self, ref: int) -> PartHandle:
         assert self._client is not None
-        msg = await self._client.get_messages(self._entity, ids=[ref])
-        if not msg or not getattr(msg, "document", None):
+        # NOTE: Telethon returns a *list* when ``ids`` is a list and a single
+        # message when it is a plain id - handle both shapes.
+        result = await self._client.get_messages(self._entity, ids=[ref])
+        msg = result[0] if isinstance(result, (list, tuple)) and result else result
+        if msg is None or isinstance(msg, (list, tuple)):
             raise StorageError(f"stored part {ref} is missing from the channel")
-        doc = msg.document
+        doc = getattr(msg, "document", None)
+        if doc is None:
+            raise StorageError(
+                f"stored part {ref} has no document (media={getattr(msg, 'media', None)!r})"
+            )
         loc = types.InputDocumentFileLocation(
             id=doc.id,
             access_hash=doc.access_hash,
