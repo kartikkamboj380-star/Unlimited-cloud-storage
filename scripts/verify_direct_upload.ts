@@ -44,7 +44,7 @@ async function main(): Promise<void> {
     apiId,
     apiHash,
     {
-      connection: WebSocketTransport,
+      transport: new WebSocketTransport(),
       connectionRetries: 2,
       requestRetries: 2,
       baseLogger: new Logger("info"),
@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   // A private channel that only exists for this test.
   const title = `skyvault-direct-test-${Date.now()}`;
   const created = await client.invoke(
-    new Api.channels.createChannel({ title, megagroup: false, about: "direct upload test" })
+    new Api.channels.CreateChannel({ title, megagroup: false, about: "direct upload test" })
   );
   const chats = created.chats ?? [];
   const channel = chats[0] as Api.Channel;
@@ -92,10 +92,13 @@ async function main(): Promise<void> {
 
   // Read the document back from Telegram and compare the bytes.
   const messages = await client.invoke(
-    new Api.messages.getMessages({ channel: new Api.InputPeerChannel({
-      channelId: BigInt(channel.id),
-      accessHash: BigInt(String(channel.accessHash)),
-    }), id: [result.messageId] })
+    new Api.channels.GetMessages({
+      channel: new Api.InputPeerChannel({
+        channelId: BigInt(String(channel.id)),
+        accessHash: BigInt(String(channel.accessHash)),
+      }),
+      id: [result.messageId],
+    })
   );
   const message = messages?.messages?.[0] as Api.Message;
   const document = message?.document as Api.Document | undefined;
@@ -111,8 +114,23 @@ async function main(): Promise<void> {
   console.log("PASS  the bytes that came back from telegram are identical");
 
   // Clean up: remove the document and the temporary channel.
-  await client.invoke(new Api.messages.deleteMessages({ channel: channel.id, id: [result.messageId] }));
-  await client.invoke(new Api.channels.deleteChannel({ channel: channel.id }));
+  await client.invoke(
+    new Api.channels.DeleteMessages({
+      channel: new Api.InputChannel({
+        channelId: BigInt(String(channel.id)),
+        accessHash: BigInt(String(channel.accessHash)),
+      }),
+      id: [result.messageId],
+    })
+  );
+  await client.invoke(
+    new Api.channels.DeleteChannel({
+      channel: new Api.InputChannel({
+        channelId: BigInt(String(channel.id)),
+        accessHash: BigInt(String(channel.accessHash)),
+      }),
+    })
+  );
   console.log("PASS  the test channel was removed again");
   await client.disconnect();
   console.log("\n3/3 checks passed - the file never touched the application server");

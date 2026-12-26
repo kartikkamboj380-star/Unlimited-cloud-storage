@@ -128,7 +128,7 @@ export async function connectTelegram(): Promise<import("teleproto").TelegramCli
     new StringSession(session),
     Number(api.api_id),
     String(api.api_hash),
-    { connection: WebSocketTransport as never }
+    { transport: new WebSocketTransport() }
   );
   await client.connect();
   return client;
