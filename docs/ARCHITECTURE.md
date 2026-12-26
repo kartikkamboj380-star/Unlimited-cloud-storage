@@ -10,7 +10,8 @@ backend/app/     FastAPI application (single async process)
   models.py      SQLAlchemy 2.0 models (SQLite WAL)
   security.py    argon2id hashing, HS256 JWT, FastAPI deps
   rate_limit.py  in-memory sliding-window limiter
-  routers/       auth, files, folders, shares, public, admin, uploads
+  routers/       auth, files, folders, shares, public, admin, uploads, direct
+  traffic.py     byte counters per route (what the server really moves)
   services/
     storage_base.py       storage interface (chunk writer + streaming)
     storage_telegram.py   MTProto backend (parallel senders, captions, rebuild scan)
@@ -18,6 +19,7 @@ backend/app/     FastAPI application (single async process)
     file_service.py       chunk planning, parallel prefetch streaming, trash purge
     upload_service.py     resumable upload sessions (segments, resume, checksums)
     social_auth.py        Google OIDC + Telegram Login verification
+    direct_auth.py        brokers the Telegram login of the *user* (MTProto)
 ```
 
 ## Storage model
@@ -72,6 +74,44 @@ The bytes never touch the application server in this mode. The Telegram
 library is only downloaded by the browser when the mode is used, so the
 regular bundle stays small.
 
+## The direct download path (device <- Telegram)
+
+The relay path is the default, but a file that lives in the **private
+channel of the user** can also be pulled into the device without the server:
+
+1. The device asks the server for the plan of a file:
+   `GET /api/uploads/direct/download/{file_id}`. The server checks that the
+   caller owns the file, that it is `ready` and that **every part lives in
+   the private channel of the caller** (`file_parts.chat_id`). The answer is
+   catalogue data only: the name, the size, the checksum and the message ids
+   of the documents. **No file byte and no session** is part of it.
+2. The device connects to Telegram with the user's own session
+   (MTProto over the WebSocket transport - the same code path as the direct
+   upload), resolves the channel and fetches the messages by id.
+3. Every document is downloaded into a **sink**:
+   * the File System Access API (`showSaveFilePicker`) writes straight to a
+     file the user picks - the bytes never pass through the RAM of the
+     browser,
+   * otherwise a bounded memory buffer (512 MiB cap) collects the file and
+     the browser downloads it as a blob.
+4. The sink counts the bytes it received. The download **fails loudly** if
+   fewer bytes arrive than the catalogue announces - a truncated transfer is
+   never mistaken for a complete file.
+5. The optional SHA-256 of the catalogue is verified while the bytes flow
+   through the sink (up to 256 MiB, where the pure-JS hash is still fast
+   enough).
+6. If anything fails - no session, an expired session, a missing document -
+   the app falls back to the relayed download.
+
+**The contract with the Telegram library** is worth spelling out, because it
+is easy to get wrong: the library writes every document through its own
+*writer target* and closes that target when the **document** is done. A sink
+therefore has to distinguish `close()` (*one* document is done, the file
+stays open) from `finish()` (*the file is complete*). Closing the file
+handle on the first `close()` silently drops every document after the first
+one - which is exactly what the first implementation did, until the
+end-to-end proof against the real Telegram account caught it.
+
 ## Download pipeline (speed + correctness)
 
 1. Range-aware HTTP endpoint (single-range 206s; `Accept-Ranges: bytes`) enables video seeking and resumable managers.
@@ -89,9 +129,34 @@ regular bundle stays small.
 - Ownership: every files/folders/shares/upload-session query filters by owner id; missing resources return 404 (no existence leak).
 - Secrets: Telegram credentials and `JWT_SECRET` are env-only, never logged; share tokens stored as sha256 digests; download tickets are single-use and expire in 2 minutes.
 
+## Measuring what the server moves
+
+`backend/app/traffic.py` is an ASGI middleware that counts the body bytes of
+every request and groups them by route. It sits *outside* the router, so
+streamed downloads are counted as well.
+
+| Route | What it means |
+| --- | --- |
+| `GET /api/files/{file_id}/download` | the relay path - the server moves the whole file |
+| `GET /api/uploads/direct/download/{file_id}` | the direct path - a few hundred bytes of JSON |
+| `GET /api/files` | catalogue traffic |
+
+`GET /api/admin/traffic` returns the counters, `POST /api/admin/traffic/reset`
+starts a new measurement. `scripts/benchmark_traffic.py` uses them to
+compare the two paths with the same file: **33,554,432 bytes vs. 219 bytes**
+for a 32 MiB file.
+
 ## Scaling notes
 
 - The design target is a small VPS (1–2 cores, 1–2 GB RAM) with a single process; asyncio + parallel MTProto connections saturate most links.
+- **Measured ceiling:** the single process saturates at ~250 req/s on the
+  reference machine (metadata only), the RSS stays flat at ~160 MiB and the
+  latency queues linearly above a concurrency of ~10. Scaling past that means
+  more processes plus Postgres - see [`BENCHMARKS.md`](BENCHMARKS.md) for the
+  numbers and [`PROVIDERS.md`](PROVIDERS.md) for the cost of the alternatives.
 - SQLite WAL comfortably serves the metadata workload of this design. For multi-node scale you would swap to Postgres (SQLAlchemy makes this a one-line engine change) and move the Telegram session behind an internal transfer service — deliberately out of scope here to stay lightweight and honest.
 - In the **relay** mode the backend stays in the data path: MTProto needs the storage account's auth key, which must never be handed to a browser. The backend keeps no copy of the data and can be restarted at any time without losing an upload.
-- In the **direct** mode the backend is out of the data path, but the user has to give the app their own Telegram account (the session stays in the browser) and their account has to be a member of the private channel of the account.
+- In the **direct** mode the backend is out of the data path (0 file bytes,
+  measured), but the user has to give the app their own Telegram account (the
+  session stays in the browser) and their account has to be a member of the
+  private channel of the account.

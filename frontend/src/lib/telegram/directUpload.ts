@@ -80,8 +80,13 @@ export interface DirectClient {
  * The Telegram library only accepts real buffers for binary fields - in the
  * browser that is the `buffer` polyfill, on the server the node builtin. The
  * module is loaded on demand so the polyfill stays out of the main bundle.
+ *
+ * The concrete type of the buffer differs between the browser polyfill and
+ * the node builtin, and the telegram types describe the node one. The bytes
+ * are identical either way, so the buffer is widened where it is handed to
+ * the library.
  */
-type BufferLike = { from(data: Uint8Array): Uint8Array };
+type BufferLike = { from(data: Uint8Array): Uint8Array } & Record<string, unknown>;
 type BufferModule = { Buffer: BufferLike };
 
 let bufferModule: Promise<BufferModule> | null = null;
@@ -152,7 +157,11 @@ export async function uploadDirect(
       if (index >= partCount) return;
       const start = index * PART_BLOCK;
       const slice = file.slice(start, Math.min(size, start + PART_BLOCK));
-      const buffer = Buffer.from(new Uint8Array(await slice.arrayBuffer()));
+      const bytes = Buffer.from(new Uint8Array(await slice.arrayBuffer()));
+      // the library wants a node buffer, the bytes are the same either way
+      const buffer = bytes as unknown as ConstructorParameters<
+        typeof Api.upload.SaveFilePart
+      >[0]["bytes"];
       if (size <= SMALL_FILE_LIMIT) {
         await client.invoke(
           new Api.upload.SaveFilePart({ fileId, filePart: index, bytes: buffer })
@@ -167,7 +176,7 @@ export async function uploadDirect(
           })
         );
       }
-      uploaded += buffer.length;
+      uploaded += bytes.length;
       onProgress?.(uploaded, size);
     }
   };

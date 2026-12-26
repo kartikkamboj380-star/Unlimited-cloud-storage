@@ -13,8 +13,10 @@
  *   TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION
  */
 import { Api, Logger, TelegramClient, WebSocketTransport } from "teleproto";
+import { LogLevel } from "teleproto/extensions/Logger";
 import { StringSession } from "teleproto/sessions";
 import { randomBytes } from "node:crypto";
+import bigInteger from "big-integer";
 import { uploadDirect } from "../frontend/src/lib/telegram/directUpload";
 import { downloadParts } from "../frontend/src/lib/telegram/directDownload";
 
@@ -44,12 +46,14 @@ function fail(message: string): never {
 class CollectingSink {
   readonly chunks: Uint8Array[] = [];
   length = 0;
+  bytesWritten = 0;
   private finished = false;
 
   async write(data: Uint8Array): Promise<void> {
     if (this.finished) return;
     this.chunks.push(data);
     this.length += data.length;
+    this.bytesWritten += data.length;
   }
 
   async close(): Promise<void> {
@@ -80,7 +84,7 @@ async function main(): Promise<void> {
       transport: new WebSocketTransport(),
       connectionRetries: 2,
       requestRetries: 2,
-      baseLogger: new Logger("info"),
+      baseLogger: new Logger(LogLevel.INFO),
     }
   );
   console.log("connecting to Telegram over the WebSocket transport ...");
@@ -89,11 +93,10 @@ async function main(): Promise<void> {
 
   // A private channel that only exists for this test.
   const title = `skyvault-download-test-${Date.now()}`;
-  const created = await client.invoke(
+  const created = (await client.invoke(
     new Api.channels.CreateChannel({ title, megagroup: false, about: "direct download test" })
-  );
-  const chats = (created as { chats?: unknown[] }).chats ?? [];
-  const channel = chats[0] as Api.Channel;
+  )) as { chats?: Api.Channel[] };
+  const channel = created.chats?.[0];
   if (!channel || !("id" in channel)) fail("could not create the test channel");
   console.log(`created test channel ${channel.id}`);
 
@@ -137,8 +140,8 @@ async function main(): Promise<void> {
   };
   const sink = new CollectingSink();
   const entity = new Api.InputPeerChannel({
-    channelId: BigInt(String(channel.id)),
-    accessHash: BigInt(String(channel.accessHash)),
+    channelId: bigInteger(String(channel.id)),
+    accessHash: bigInteger(String(channel.accessHash)),
   });
   await downloadParts(client as never, entity, plan, sink as never, {
     onProgress: (loaded, total) => {
@@ -158,8 +161,8 @@ async function main(): Promise<void> {
   await client.invoke(
     new Api.channels.DeleteMessages({
       channel: new Api.InputChannel({
-        channelId: BigInt(String(channel.id)),
-        accessHash: BigInt(String(channel.accessHash)),
+        channelId: bigInteger(String(channel.id)),
+        accessHash: bigInteger(String(channel.accessHash)),
       }),
       id: messageIds,
     })
@@ -167,8 +170,8 @@ async function main(): Promise<void> {
   await client.invoke(
     new Api.channels.DeleteChannel({
       channel: new Api.InputChannel({
-        channelId: BigInt(String(channel.id)),
-        accessHash: BigInt(String(channel.accessHash)),
+        channelId: bigInteger(String(channel.id)),
+        accessHash: bigInteger(String(channel.accessHash)),
       }),
     })
   );

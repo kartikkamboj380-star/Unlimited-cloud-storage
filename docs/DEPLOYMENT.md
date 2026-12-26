@@ -78,12 +78,49 @@ git push
 python3 scripts/deploy/receive_payload.py --repo <owner>/<repo>
 ```
 
-## 4. One-click platform deploys
+## 4. The direct mode (no file bytes through the server)
+
+The relay path needs nothing but the four `TELEGRAM_*` values above. The
+**direct** path is optional and gives every user their own private Telegram
+channel, so that the file bytes travel between Telegram and the device
+without ever touching the server.
+
+Nothing has to be configured for it — the storage account creates the private
+channel of a user on demand (`GET /api/uploads/direct/channel`) and exports a
+single use invite link. The user connects **their own** Telegram account in
+the web app; the server brokers the login (the API credentials never leave
+it) and hands the session to the browser once.
+
+What to check after enabling it:
+
+```bash
+# the plan of a direct file is metadata only
+curl -H "Authorization: Bearer $TOKEN" \
+     https://your-domain/api/uploads/direct/download/<file_id>
+
+# how many bytes did the server really move?
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+     https://your-domain/api/admin/traffic
+```
+
+The proof that the whole path works against the real Telegram account runs
+in the deploy workflow (`node --import tsx scripts/verify_direct_download.ts`)
+and can be run by hand with the four `TELEGRAM_*` values in the environment.
+
+## 5. One-click platform deploys
 
 - **Render**: a `render.yaml` blueprint is included — create a Blueprint instance from the repo, then paste the four `TELEGRAM_*` values into the dashboard.
 - **Fly.io**: `fly launch --no-deploy && fly secrets set TELEGRAM_API_ID=... TELEGRAM_API_HASH=... TELEGRAM_SESSION=... TELEGRAM_CHANNEL_ID=... && fly deploy` (a persistent volume is declared in `fly.toml`).
 
-## 5. Verifying a deployment yourself
+> **Read the free tiers before you pick one.** Render's free web service has
+> an **ephemeral filesystem** (the SQLite catalogue is lost on every
+> spin-down), sleeps after 15 minutes and includes only 5 GB of bandwidth per
+> month; Fly's free plan needs a credit card and turns into pay-as-you-go
+> above $5. The honest comparison of the hosting, storage and database
+> options — with the real quotas — is in
+> [`PROVIDERS.md`](PROVIDERS.md).
+
+## 6. Verifying a deployment yourself
 
 `scripts/verify_deployment.py` runs a full user journey against a running
 deployment and checks the data that comes back out of Telegram (md5 + sha256 of
@@ -104,7 +141,7 @@ python3 scripts/verify_deployment.py --base-url https://your-domain --expect-tel
 The same script runs in CI — the `Deploy & Verify` workflow accepts a
 `giant_size_mb` input (`workflow_dispatch`) for the 10 GiB round trip.
 
-## 6. Operating the app
+## 7. Operating the app
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -112,6 +149,20 @@ The same script runs in CI — the `Deploy & Verify` workflow accepts a
 | `GET /api/metrics` | Prometheus-style counters (users, files, bytes, shares, pending uploads) |
 | `GET /api/docs` | interactive OpenAPI documentation |
 | `POST /api/admin/rebuild` | rebuild the database from the channel captions (disaster recovery) |
+| `GET /api/admin/traffic` | the bytes the server really moved, per route (the running cost) |
+| `POST /api/admin/traffic/reset` | start the traffic measurement over |
+
+### Measuring the bandwidth
+
+```bash
+python3 scripts/benchmark_traffic.py --base-url https://your-domain --size-mb 64
+```
+
+The script compares the relayed and the direct path with the same file and
+prints how many bytes the server sent in each case. On a real deployment the
+direct path needs the `mock-upload` helper, which only exists with the mock
+backend — the byte counts of the plan itself are the same in both cases
+(about 220 bytes).
 
 Housekeeping runs hourly: trashed files are purged after `TRASH_RETENTION_DAYS`
 and abandoned upload sessions are dropped after 72 hours.

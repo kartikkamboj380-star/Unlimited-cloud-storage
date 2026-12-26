@@ -59,6 +59,23 @@ jobs:
           path: frontend/dist
           retention-days: 3
 
+  scripts:
+    name: Verification scripts — type-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      # the proofs against the real Telegram services must satisfy the same
+      # contracts as the application (a missing method broke a CI run once)
+      - name: Type-check the verification scripts
+        run: npm run typecheck
+
   docker:
     name: Docker image builds
     runs-on: ubuntu-latest
