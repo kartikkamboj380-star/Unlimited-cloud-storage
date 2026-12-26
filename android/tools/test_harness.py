@@ -18,6 +18,7 @@ Usage: python3 android/tools/test_harness.py
 from __future__ import annotations
 
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -242,6 +243,40 @@ def test_two_addresses() -> None:
           "{self.local}/api/public/shares/" in text)
 
 
+def test_the_driver_calls_only_what_it_defines() -> None:
+    """A helper that is used and does not exist is a hole in the ground.
+
+    An edit meant to put a method *before* another one replaced the definition
+    of it instead: the driver went on calling `where()`, python compiled the file
+    without a word - the body of the method was simply no longer attached to a
+    name - and the hole would have opened at the moment a screen was misread,
+    which is exactly the moment the driver is needed most.
+    """
+    print("== the driver calls what it defines")
+    with open(os.path.join(here_of(__file__), "emulator_test.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    methods = set(re.findall(r"^    def (\w+)", text, re.M))
+    functions = set(re.findall(r"^def (\w+)", text, re.M))
+    attributes = set(re.findall(r"self\.(\w+)\s*=", text))
+    used = set(re.findall(r"self\.(\w+)\(", text))
+    missing = sorted(name for name in used
+                     if name not in methods | functions | attributes
+                     and not name.startswith("__"))
+    check("every self.<name>( is a method, a function or an attribute", not missing)
+    if missing:
+        print("     not defined: " + ", ".join(missing))
+    for name in ("where", "on_drive", "clear_the_screens", "find_button",
+                 "fill_a_dialog_field", "fill_login", "what_went_wrong", "start",
+                 "type_text", "open_file_menu", "wait_for_download", "screenshot"):
+        check(f"the driver defines {name}()", name in methods)
+    check("no body is left hanging without a definition",
+          "\n\n\n        " not in text)
+    check("the words of the failure of the driver are asked for first",
+          "awk '/^FAILED:" in open(os.path.join(here_of(__file__), os.pardir, os.pardir,
+                                               ".github", "workflows", "android.yml"),
+                                  encoding="utf-8").read())
+
+
 def test_the_empty_drive_is_a_drive() -> None:
     """A folder with nothing in it is still the drive.
 
@@ -406,6 +441,7 @@ def main() -> int:
     test_typing()
     test_two_addresses()
     test_a_button_says_itself_in_more_than_one_way()
+    test_the_driver_calls_only_what_it_defines()
     test_the_empty_drive_is_a_drive()
     test_the_descriptor_outlives_its_block()
     test_http_verbs()

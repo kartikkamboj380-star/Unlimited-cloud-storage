@@ -517,7 +517,47 @@ class Test:
                 time.sleep(1)
         return False
 
+    def fill_a_dialog_field(self, query: str, previous: str) -> Node | None:
+        """Types `query` into the field of the dialog that is open, and returns
+        the button that accepts it.
 
+        The button of a dialog stands at the bottom of it and an open keyboard
+        keeps it off the screen - the trap that hid the button of the account on
+        the sign in. The back key closes a keyboard, and it closes **the dialog**
+        when there is no keyboard to close, so the button is looked for before
+        the keyboard is fought, and the dialog is opened again when the back key
+        has taken it away.
+        """
+        for attempt in range(2):
+            field = wait_for(self.adb, timeout=20, clazz="android.widget.EditText")
+            if field is None:
+                return None
+            self.tap(field)
+            self.adb.shell("input keyevent KEYCODE_MOVE_END")
+            # the field comes back with the previous word in it, so it is emptied
+            # with as many keys as it has characters
+            self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 4)))
+            if query:
+                self.adb.shell(f"input text '{query}'")
+            time.sleep(0.8)
+            button = self.find_button("OK", timeout=6)
+            if button is not None:
+                return button
+            self.adb.shell("input keyevent KEYCODE_BACK")
+            time.sleep(1.2)
+            button = self.find_button("OK", timeout=10)
+            if button is not None:
+                return button
+            if attempt == 0:
+                # the back key took the dialog with the keyboard in it
+                self.clear_the_screens("search", timeout=15)
+                search = wait_for(self.adb, timeout=15, rid="search")
+                if search is None:
+                    return None
+                self.tap(search)
+        return None
+
+    def where(self) -> str:
         """The screen the app is on, in the words of the app itself."""
         nodes = dump(self.adb)
         if not nodes:
@@ -964,22 +1004,7 @@ class Test:
             if search_button is None:
                 raise RuntimeError("the button of the search did not appear")
             self.tap(search_button)
-            field = wait_for(self.adb, timeout=20, clazz="android.widget.EditText")
-            if field is None:
-                raise RuntimeError("the field of the search did not appear")
-            self.tap(field)
-            self.adb.shell("input keyevent KEYCODE_MOVE_END")
-            # the field comes back with the previous word in it, so it is
-            # emptied with as many keys as it has characters
-            self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 4)))
-            self.adb.shell(f"input text '{query}'")
-            time.sleep(0.8)
-            # the keyboard is closed before the button is looked for: while it
-            # is up, the button bar of the dialog is not on the screen - the
-            # same trap that hid the button of the account on the sign in
-            self.adb.shell("input keyevent KEYCODE_BACK")
-            time.sleep(1.2)
-            ok = self.find_button("OK", timeout=25)
+            ok = self.fill_a_dialog_field(query, previous)
             if ok is None:
                 raise RuntimeError("the dialog of the search has no button - the screen holds: "
                                    + screen_summary(dump(self.adb)))
@@ -997,16 +1022,14 @@ class Test:
 
         # the drive is shown without the filter again
         search_button = wait_for(self.adb, timeout=20, rid="search")
-        self.tap(search_button)
-        field = wait_for(self.adb, timeout=20, clazz="android.widget.EditText")
-        self.tap(field)
-        self.adb.shell("input keyevent KEYCODE_MOVE_END")
-        self.adb.shell("input keyevent " + " ".join(["67"] * (len(previous) + 2)))
-        self.adb.shell("input keyevent KEYCODE_BACK")  # the keyboard, not the dialog
-        time.sleep(1)
-        ok = self.find_button("OK", timeout=20)
-        if ok is not None:
-            self.tap(ok)
+        if search_button is None:
+            self.clear_the_screens("search", timeout=20)
+            search_button = wait_for(self.adb, timeout=20, rid="search")
+        if search_button is not None:
+            self.tap(search_button)
+            ok = self.fill_a_dialog_field("", previous)
+            if ok is not None:
+                self.tap(ok)
         time.sleep(2)
 
         print("== the transfers of the account")
