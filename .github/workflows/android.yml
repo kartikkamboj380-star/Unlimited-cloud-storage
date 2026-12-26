@@ -112,6 +112,10 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: What the runner can do
+        run: |
+          echo "::error::kvm=$([ -e /dev/kvm ] && echo yes || echo no) cores=$(nproc) ram=$(free -g | awk 'NR==2 {print $2}')G"
+
       - name: Install the backend
         run: pip install -r backend/requirements.txt
 
@@ -146,6 +150,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-linux-hw-accel: auto
+          emulator-boot-timeout: 3600
           script: |
             set -o pipefail
             python3 android/tools/emulator_test.py \
